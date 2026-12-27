@@ -6,7 +6,7 @@
 
 | 编号 | 人数与定位 | 专属目录 | 开发分支 | 状态 |
 |---|---|---|---|---|
-| **T1** | 1 人（组长 · 平台底座、监控大屏与压测总控） | 根目录、`code/kutt/`、`code/contracts/`、`deploy/`、`code/kv-opt/cluster/`、`code/dashboard/`、`tests/`、`交付物/` | `main` | ✅ 平台已验收就绪 |
+| **T1** | 1 人（平台底座、监控大屏与压测） | 根目录、`code/kutt/`、`code/contracts/`、`deploy/`、`code/kv-opt/cluster/`、`code/dashboard/`、`tests/`、`交付物/` | `main` | ✅ 平台已验收就绪 |
 | **T2** | 2 人小组 · 热点检测与 E3 离线评测 | `code/kv-opt/hot-detector/` | `feat/hot-detector` | 待接入 |
 | **T3** | 2 人小组 · 动态逻辑副本与读路由 | `code/kv-opt/replica-router/` | `feat/replica-router` | 待接入 |
 | **T4** | 2 人小组 · 本地缓存、跨实例失效与 E6 | `code/kv-opt/local-cache/` | `feat/local-cache` | 待接入 |
