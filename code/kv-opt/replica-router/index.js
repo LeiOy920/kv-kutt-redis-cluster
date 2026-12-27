@@ -1,0 +1,39 @@
+const { defaults, createKvError } = require("../../contracts");
+const { createRouting } = require("./routing");
+const { createPlacement } = require("./placement");
+
+function createRouter({ config = defaults.config, deps = {} } = {}) {
+  const { cluster, clock = Date, random = Math.random } = deps;
+  const routing = createRouting({ config, clock, random });
+  const placement = createPlacement({ cluster, clock, publish: routing.publish });
+  let closing;
+
+  function ensureOpen() {
+    if (closing) throw createKvError("UNAVAILABLE", "Router closed");
+  }
+
+  return {
+    async reconcile(key, level) {
+      ensureOpen();
+      return placement.reconcile(key, level);
+    },
+    async invalidateReplicas(key, version) {
+      ensureOpen();
+      return placement.invalidateReplicas(key, version);
+    },
+    setRoutes(items) {
+      ensureOpen();
+      routing.setRoutes(items);
+    },
+    routeRead(key, strategy) {
+      return closing ? [key] : routing.routeRead(key, strategy);
+    },
+    recordRead: routing.recordRead,
+    close() {
+      closing ??= placement.drain().then(() => routing.setRoutes([]));
+      return closing;
+    }
+  };
+}
+
+module.exports = { createRouter };
