@@ -1,0 +1,230 @@
+name: kv
+
+x-redis: &redis
+  image: redis:7.2-alpine
+  networks: [kv-net]
+  mem_limit: ${MEM_LIMIT_REDIS:-256m}
+  cpus: ${CPUS_REDIS:-0.5}
+  healthcheck:
+    test: ["CMD-SHELL", 'if [ -z "$$REDISCLI_AUTH" ]; then unset REDISCLI_AUTH; fi; redis-cli ping | grep -qx PONG']
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+x-node: &node
+  <<: *redis
+  environment:
+    REDISCLI_AUTH: ${KV_CLUSTER_PASSWORD:-}
+  command:
+    - redis-server
+    - --cluster-enabled
+    - "yes"
+    - --cluster-config-file
+    - /data/nodes.conf
+    - --cluster-node-timeout
+    - "5000"
+    - --appendonly
+    - "no"
+    - --save
+    - ""
+    - --requirepass
+    - "${KV_CLUSTER_PASSWORD:-}"
+    - --masterauth
+    - "${KV_CLUSTER_PASSWORD:-}"
+
+x-db-env: &db-env
+  DB_CLIENT: pg
+  DB_HOST: sql
+  DB_NAME: ${DB_NAME:-kutt}
+  DB_USER: ${DB_USER:-kutt}
+  DB_PASSWORD: ${DB_PASSWORD:-change-me-db}
+  JWT_SECRET: ${JWT_SECRET:-change-me-jwt}
+  DEFAULT_DOMAIN: ${DEFAULT_DOMAIN:-localhost:3000}
+
+x-app-env: &app-env
+  <<: *db-env
+  REDIS_ENABLED: "true"
+  REDIS_HOST: queue-redis
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+  KV_SINGLE_REDIS_HOST: single
+  KV_SINGLE_REDIS_PASSWORD: ${KV_SINGLE_REDIS_PASSWORD:-}
+  KV_CLUSTER_NODES: ${KV_CLUSTER_NODES:-redis-1:6379,redis-2:6379,redis-3:6379,redis-4:6379,redis-5:6379,redis-6:6379}
+  KV_CLUSTER_PASSWORD: ${KV_CLUSTER_PASSWORD:-}
+  KV_EXPERIMENT_MODE: "${KV_EXPERIMENT_MODE:-1}"
+  KV_USE_REAL_MODULES: "${KV_USE_REAL_MODULES:-1}"
+  KV_STORE: ${KV_STORE:-sql}
+  KV_ADMIN_TOKEN: ${KV_ADMIN_TOKEN:-change-me-admin}
+  KV_INTERNAL_TOKEN: ${KV_INTERNAL_TOKEN:-change-me-internal}
+  KV_RESULTS_DIR: /app/results
+
+x-kutt: &kutt
+  image: kv-kutt:local
+  networks: [kv-net]
+  mem_limit: ${MEM_LIMIT_APP:-768m}
+  cpus: ${CPUS_APP:-1}
+
+x-app: &app
+  <<: *kutt
+  pull_policy: never
+  volumes:
+    - ../results:/app/results
+  depends_on:
+    sql: { condition: service_healthy }
+    queue-redis: { condition: service_healthy }
+    single: { condition: service_healthy }
+    cluster-init: { condition: service_completed_successfully }
+    db-migrate: { condition: service_completed_successfully }
+  healthcheck:
+    test:
+      - CMD
+      - node
+      - -e
+      - >-
+        fetch('http://127.0.0.1:3000/api/kv-metrics', {redirect:'error'})
+        .then(r => r.json()).then(m => { if (m.instanceId !== process.env.KV_INSTANCE_ID) process.exit(1) })
+        .catch(() => process.exit(1))
+    interval: 10s
+    timeout: 4s
+    retries: 12
+    start_period: 10s
+
+services:
+  sql:
+    image: postgres:16-alpine
+    networks: [kv-net]
+    mem_limit: ${MEM_LIMIT_SQL:-512m}
+    cpus: ${CPUS_SQL:-1}
+    environment:
+      POSTGRES_DB: ${DB_NAME:-kutt}
+      POSTGRES_USER: ${DB_USER:-kutt}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-db}
+    volumes: [sql-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  queue-redis:
+    <<: *redis
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-}"]
+    volumes: [queue-data:/data]
+
+  single:
+    <<: *redis
+    environment:
+      REDISCLI_AUTH: ${KV_SINGLE_REDIS_PASSWORD:-}
+    command: ["redis-server", "--requirepass", "${KV_SINGLE_REDIS_PASSWORD:-}", "--appendonly", "no", "--save", ""]
+    volumes: [single-data:/data]
+
+  redis-1:
+    <<: *node
+    networks:
+      kv-net:
+        ipv4_address: ${KV_SUBNET_PREFIX:-172.29.88}.11
+    volumes: [redis-1-data:/data]
+
+  redis-2:
+    <<: *node
+    networks:
+      kv-net:
+        ipv4_address: ${KV_SUBNET_PREFIX:-172.29.88}.12
+    volumes: [redis-2-data:/data]
+
+  redis-3:
+    <<: *node
+    networks:
+      kv-net:
+        ipv4_address: ${KV_SUBNET_PREFIX:-172.29.88}.13
+    volumes: [redis-3-data:/data]
+
+  redis-4:
+    <<: *node
+    networks:
+      kv-net:
+        ipv4_address: ${KV_SUBNET_PREFIX:-172.29.88}.14
+    volumes: [redis-4-data:/data]
+
+  redis-5:
+    <<: *node
+    networks:
+      kv-net:
+        ipv4_address: ${KV_SUBNET_PREFIX:-172.29.88}.15
+    volumes: [redis-5-data:/data]
+
+  redis-6:
+    <<: *node
+    networks:
+      kv-net:
+        ipv4_address: ${KV_SUBNET_PREFIX:-172.29.88}.16
+    volumes: [redis-6-data:/data]
+
+  cluster-init:
+    image: redis:7.2-alpine
+    networks: [kv-net]
+    mem_limit: ${MEM_LIMIT_INIT:-128m}
+    cpus: ${CPUS_INIT:-0.25}
+    restart: "no"
+    environment:
+      REDISCLI_AUTH: ${KV_CLUSTER_PASSWORD:-}
+      KV_SUBNET_PREFIX: ${KV_SUBNET_PREFIX:-172.29.88}
+    volumes:
+      - ./init-cluster.sh:/scripts/init-cluster.sh:ro
+    entrypoint: ["sh", "/scripts/init-cluster.sh"]
+    depends_on:
+      redis-1: { condition: service_healthy }
+      redis-2: { condition: service_healthy }
+      redis-3: { condition: service_healthy }
+      redis-4: { condition: service_healthy }
+      redis-5: { condition: service_healthy }
+      redis-6: { condition: service_healthy }
+
+  db-migrate:
+    <<: *kutt
+    build:
+      context: ..
+      dockerfile: code/kutt/Dockerfile.kv
+    restart: "no"
+    command: ["npm", "run", "migrate"]
+    environment: *db-env
+    depends_on:
+      sql: { condition: service_healthy }
+
+  app-a:
+    <<: *app
+    ports: ["127.0.0.1:3001:3000"]
+    environment:
+      <<: *app-env
+      KV_INSTANCE_ID: A
+      NODE_APP_INSTANCE: "0"
+      KV_PEER_URL: http://app-b:3000
+
+  app-b:
+    <<: *app
+    ports: ["127.0.0.1:3002:3000"]
+    environment:
+      <<: *app-env
+      KV_INSTANCE_ID: B
+      NODE_APP_INSTANCE: "1"
+      KV_PEER_URL: http://app-a:3000
+
+networks:
+  kv-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${KV_SUBNET_PREFIX:-172.29.88}.0/24
+          ip_range: ${KV_SUBNET_PREFIX:-172.29.88}.128/25
+
+volumes:
+  sql-data:
+  queue-data:
+  single-data:
+  redis-1-data:
+  redis-2-data:
+  redis-3-data:
+  redis-4-data:
+  redis-5-data:
+  redis-6-data:
