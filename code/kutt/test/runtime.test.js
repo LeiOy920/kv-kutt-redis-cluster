@@ -10,6 +10,26 @@ const keys = [{ key, version: 8 }];
 const config = { ...defaults.config, detector: "sliding", cache: "lru" };
 const env = { KV_EXPERIMENT_MODE: "1" };
 
+test("peer deployments without T2 bypass process-local cluster data after remote writes", async t => {
+  let row = entry;
+  const runtime = createRuntime({
+    config, env: { ...env, KV_INSTANCE_ID: "B", KV_PEER_URL: "http://app-a:3000" },
+    deps: { readLinkWithVersion: async () => row, warn() {} }
+  });
+  t.after(() => runtime.close());
+  assert.equal((await runtime.resolve(input)).target, link.target);
+  row = { version: 8, link: { ...link, target: "https://example.org/changed" } };
+  assert.equal((await runtime.resolve(input)).target, row.link.target);
+  row = { version: 9, link: null };
+  assert.equal(await runtime.resolve(input), null);
+  await runtime.tick();
+  const { totals, nodes } = runtime.getSnapshot();
+  assert.equal(totals.fallback, 3);
+  assert.equal(totals.sql, 3);
+  assert.equal(totals.redisReads, 0);
+  assert.equal(nodes, null);
+});
+
 function setup(t, options = {}) {
   const clock = createFakeClock(10000);
   const cluster = createCluster({ deps: { clock } });

@@ -49,8 +49,13 @@ function createRuntime({ env = process.env, config, deps = {} } = {}) {
     const options = { config, deps: { ...deps, clock, instanceId } };
     const cluster = config.store === "cluster" ? deps.cluster ?? modules.createCluster(options) : null;
     const single = config.store === "single" ? deps.single ?? createSingle(env, clock) : null;
+    // The contract double owns a process-local Map. A peer's writes cannot
+    // invalidate it, so never serve its values in a multi-process deployment.
+    const isolatedCluster = !!(cluster && env.KV_PEER_URL && !deps.cluster &&
+      modules.createCluster === contracts.createCluster);
+    if (isolatedCluster) warn("KV cluster adapter missing, routing peer deployment reads to SQL");
     const next = {
-      clock, config, cluster, single, runs, since, nodes: null, metrics: createMetrics(since),
+      clock, config, cluster, isolatedCluster, single, runs, since, nodes: null, metrics: createMetrics(since),
       readLinkWithVersion: deps.readLinkWithVersion,
       pending(key) {
         for (const task of retries.keys()) if (task.keys.includes(key)) return true;

@@ -27,7 +27,7 @@ async function resolve(state, { domainId = null, address, preview }, sample) {
   const { config, detector, cache, router, clock, readLinkWithVersion } = state;
   if (!address?.trim()) return null;
   const key = buildLinkKey(domainId, address);
-  const bypass = preview || state.pending(key);
+  const bypass = preview || state.isolatedCluster || state.pending(key);
   const clustered = config.store === "cluster" && !bypass;
   const store = bypass ? null : clustered ? state.cluster : state.single;
   if (bypass && !preview && config.store !== "sql") sample.fallback = 1;

@@ -1,0 +1,14 @@
+**
+!code/
+!code/kutt/**
+!code/contracts/**
+!code/kv-opt/**
+!code/dashboard/**
+**/node_modules
+**/.git
+**/.env*
+**/*.env
+**/.npmrc
+**/*.log
+**/coverage
+**/db/data*

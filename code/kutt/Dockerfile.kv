@@ -1,0 +1,21 @@
+FROM node:22-alpine
+ENV NODE_ENV=production
+WORKDIR /app/code/kutt
+
+COPY code/kutt/package.json code/kutt/package-lock.json ./
+# Build better-sqlite3 locally when no musl prebuild is available.
+RUN --mount=type=cache,target=/root/.npm \
+    apk add --no-cache --virtual .build-deps python3 make g++ && \
+    npm_config_nodedir=/usr/local npm ci --omit=dev && \
+    apk del .build-deps
+
+COPY code/ /app/code/
+# Optional T2–T6 packages may own dependencies outside Kutt's node_modules.
+RUN --mount=type=cache,target=/root/.npm \
+    for dir in ../kv-opt/* ../dashboard; do \
+      if [ -f "$dir/package-lock.json" ]; then npm ci --prefix "$dir" --omit=dev || exit 1; fi; \
+    done
+
+EXPOSE 3000
+# Run "npm run migrate" once before starting the two app containers.
+CMD ["node", "server/server.js", "--production"]

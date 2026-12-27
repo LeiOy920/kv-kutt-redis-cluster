@@ -113,7 +113,7 @@ function createController(state, { instanceId, peer, warn }) {
       if (instanceId === "A") await lead();
       else await follow();
     }
-    if (cluster) {
+    if (cluster && !state.isolatedCluster) {
       try { state.nodes = await cluster.collectClusterMetrics(); }
       catch { state.nodes = null; }
     }

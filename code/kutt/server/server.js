@@ -92,9 +92,43 @@ app.get("*", renders.notFound);
 app.use(helpers.error);
   
 if (require.main === module) {
-  kvRuntime.start().then(() => app.listen(env.PORT, () => {
-    console.log(`> Ready on http://localhost:${env.PORT}`);
-  }));
+  let server, closing = false;
+  async function shutdown(code) {
+    if (closing) return;
+    closing = true;
+    setTimeout(() => process.exit(1), 9000).unref();
+    const listening = server?.listening;
+    try {
+      if (listening) await new Promise(resolve => server.close(resolve));
+      await kvRuntime.close();
+      // Bull may still be initializing if startup failed before HTTP listen.
+      if (listening) {
+        await require("./queues").visit.close?.();
+        require("./redis").client?.disconnect();
+        await require("./knex").destroy();
+      }
+    } catch {
+      console.error("Kutt shutdown failed");
+      code = 1;
+    }
+    process.exit(code);
+  }
+
+  function startupFailed() {
+    console.error("Kutt startup failed during KV initialization or HTTP listen");
+    return shutdown(1);
+  }
+  process.on("SIGINT", () => shutdown(0));
+  process.on("SIGTERM", () => shutdown(0));
+  async function start() {
+    await kvRuntime.start();
+    if (closing) return;
+    server = app.listen(env.PORT, () => {
+      console.log(`> Ready on http://localhost:${env.PORT}`);
+    });
+    server.on("error", startupFailed);
+  }
+  start().catch(startupFailed);
 }
 
 module.exports = app;
