@@ -45,12 +45,11 @@ async function pair(t, adaptive = false, withL1 = false) {
 }
 
 test("cluster check harness runs against the contract double with six simulated healthy nodes", async () => {
-  const cluster = createCluster();
+  const clock = createFakeClock(10000);
+  const cluster = createCluster({ deps: { clock } });
   const metrics = cluster.collectClusterMetrics;
   cluster.collectClusterMetrics = async () => (await metrics()).map(n => ({ ...n, healthy: true }));
-  delete cluster.discardCopy;
-  delete cluster.remainingTtlMs;
-  const report = await checkCluster(cluster);
+  const report = await checkCluster(cluster, clock);
   assert.equal(report.invalidated, true);
   assert.equal(await cluster.read(report.key), null);
   await cluster.close();

@@ -70,6 +70,59 @@ test("3-second cooldown filters physical keys, all failures leave a single prima
   }
 });
 
+test("a late success from a concurrent read cannot shorten the failed copy's cooldown", () => {
+  const clock = createFakeClock();
+  const router = createRouter({ deps: { clock, random: () => 0.99 } });
+  router.setRoutes([item(key), item(other)]);
+  const pick = k => router.routeRead(k, "random")[0];
+  // Both reads were dispatched before either result arrived.
+  const first = pick(key), second = pick(key);
+  assert.deepEqual([first, second], [two, two]);
+  clock.advance(50);
+  router.recordRead(first, 50, false);
+  const deadline = clock.now() + defaults.router.cooldownMs;
+  clock.advance(20);
+  router.recordRead(second, 70, true);
+  assert.equal(pick(key), one);
+  assert.equal(pick(other), item(other).copies[1].key);
+  clock.set(deadline - 1);
+  assert.equal(pick(key), one);
+  clock.advance(1);
+  assert.equal(pick(key), two);
+});
+
+test("removing and restoring a snapshot preserves the original cooldown deadline", () => {
+  const clock = createFakeClock();
+  const router = createRouter({ deps: { clock, random: () => 0.99 } });
+  router.setRoutes([item(key)]);
+  router.recordRead(two, 50, false);
+  router.setRoutes([]);
+  clock.advance(1000);
+  router.setRoutes([item(key)]);
+  for (const strategy of ["random", "roundRobin", "latency"]) {
+    for (let i = 0; i < 3; i++) assert.notEqual(router.routeRead(key, strategy)[0], two);
+  }
+  clock.advance(defaults.router.cooldownMs - 1000);
+  assert.deepEqual(router.routeRead(key, "random"), [two, key]);
+});
+
+test("a second failure reported while the copy is withdrawn starts a fresh cooldown", () => {
+  const clock = createFakeClock();
+  const router = createRouter({ deps: { clock, random: () => 0.99 } });
+  router.setRoutes([item(key)]);
+  const first = router.routeRead(key, "random")[0];
+  const second = router.routeRead(key, "random")[0];
+  router.recordRead(first, 0, false);
+  router.setRoutes([{ key, copies: item(key).copies.slice(0, 1) }]);
+  clock.advance(500);
+  router.recordRead(second, 500, false);
+  router.setRoutes([item(key)]);
+  clock.advance(defaults.router.cooldownMs - 1);
+  assert.deepEqual(router.routeRead(key, "random"), [one, key]);
+  clock.advance(1);
+  assert.deepEqual(router.routeRead(key, "random"), [two, key]);
+});
+
 test("snapshots are isolated and atomic, including malformed cross-link copies and expiry", () => {
   const router = createRouter({ deps: { random: () => 0.99 } });
   const snapshot = item(key);

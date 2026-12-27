@@ -1,9 +1,11 @@
 const { buildCopyKey, parseLinkKey, defaults, createKvError } = require("../../contracts");
 const { maxTtlMs, versionGuardMs, refillDeadlineMs } = defaults.cluster;
 const { saltAttempts } = defaults.router;
+const discardDelaysMs = [250, 500, 1000];
 
 function createPlacement({ cluster, clock, publish }) {
   const states = new Map();
+  let closing = false;
   let nextSweep = 0;
 
   function getState(key) {
@@ -12,13 +14,14 @@ function createPlacement({ cluster, clock, publish }) {
     if (now >= nextSweep) {
       for (const [id, state] of states) {
         if (!state.tail && !state.copies.length && !state.failed.size && state.keepUntil <= now) {
+          for (const record of state.physical.values()) clearTimeout(record.timer);
           states.delete(id);
         }
       }
       nextSweep = now + defaults.controller.tickMs;
     }
     if (!states.has(key)) {
-      states.set(key, { copies: [], physical: new Set(), failed: new Set(),
+      states.set(key, { copies: [], physical: new Map(), failed: new Set(),
         floor: -1, epoch: 0, keepUntil: 0, tail: null });
     }
     return states.get(key);
@@ -40,14 +43,42 @@ function createPlacement({ cluster, clock, publish }) {
     }
   }
 
+  async function discard(state, physical, record) {
+    const epoch = state.epoch;
+    clearTimeout(record.timer);
+    record.timer = null;
+    try {
+      // Even after a successful discard, a timed-out write can arrive later.
+      // Keep the address for invalidateReplicas to advance its version floor.
+      await cluster.discardCopy(physical, record.version);
+      record.retired = true;
+    } catch (error) {
+      if (error.code !== "TIMEOUT" && error.code !== "UNAVAILABLE") throw error;
+      if (closing || epoch !== state.epoch) return;
+      if (record.retries >= discardDelaysMs.length) {
+        record.retired = true; // Stop discarding. Expiry and commit invalidation still apply.
+        return;
+      }
+      const delay = discardDelaysMs[record.retries++];
+      const timer = setTimeout(() => {
+        if (closing || record.timer !== timer) return;
+        serial(state, async () => {
+          // A new write can reuse both the physical key and the business version.
+          if (closing || state.epoch !== epoch || record.timer !== timer ||
+              state.physical.get(physical) !== record) return;
+          await discard(state, physical, record);
+        });
+      }, delay);
+      record.timer = timer;
+      timer.unref?.();
+    }
+  }
+
   async function retire(state, copies) {
-    // A cool-down is not a SQL commit. Never advance the business version here.
-    // Without discardCopy retain the keys for late invalidation until Redis expiry.
     if (!cluster.discardCopy) return;
-    for (const physical of state.physical) {
-      if (copies.some(c => c.key === physical) || state.failed.has(physical)) continue;
-      await cluster.discardCopy(physical);
-      state.physical.delete(physical);
+    for (const [physical, record] of state.physical) {
+      if (record.retired || state.failed.has(physical) || copies.some(c => c.key === physical)) continue;
+      await discard(state, physical, record);
     }
   }
 
@@ -60,7 +91,8 @@ function createPlacement({ cluster, clock, publish }) {
     const copies = [];
     if (entry && entry.key === key && entry.version >= state.floor &&
         !entry.link.banned && !entry.link.password && !cancelled()) {
-      const until = Math.min(entry.expiresAt ?? Infinity, start + maxTtlMs);
+      let until = Math.min(entry.expiresAt ?? Infinity, start + maxTtlMs);
+      let checkedTtl = false;
       const used = new Set([(await cluster.getSlotOwner(key)).nodeId]);
       let wrote = false;
       for (let index = 1; index <= level && !cancelled(); index++) {
@@ -79,21 +111,32 @@ function createPlacement({ cluster, clock, publish }) {
         }
         if (cancelled()) return empty;
         if (!previous || previous.version !== entry.version) {
-          const ttl = Math.min(until - clock.now(), cluster.remainingTtlMs?.(key) ?? maxTtlMs);
-          if (ttl <= 0 || clock.now() - start > refillDeadlineMs) break;
-          // Include an in-flight or timed-out write in the following invalidation.
-          const tracked = state.physical.has(physical);
-          state.physical.add(physical);
-          state.keepUntil = Math.max(state.keepUntil, clock.now() + maxTtlMs + refillDeadlineMs);
-          try {
-            if (!await cluster.writeIfFresh(physical, entry, ttl)) {
-              if (!tracked) state.physical.delete(physical);
-              continue;
-            }
-          } catch (error) {
-            if (error.code === "TIMEOUT" || error.code === "UNAVAILABLE") continue;
-            throw error;
+          if (!checkedTtl && cluster.remainingTtlMs) {
+            // Count the lookup round trip against the lifetime of both copies.
+            const requestedAt = clock.now();
+            const remaining = await cluster.remainingTtlMs(key);
+            if (cancelled()) return empty;
+            until = Math.min(until, requestedAt + remaining);
+            checkedTtl = true;
           }
+          const now = clock.now();
+          // The adapter samples Date.now() again when converting a relative TTL
+          // to a deadline. Reserve one clock tick for that handoff on wall time.
+          const ttl = until - now - (clock === Date ? 1 : 0);
+          if (ttl <= 0 || now - start > refillDeadlineMs) break;
+          // The same-key queue holds invalidation until this write settles.
+          let accepted;
+          try {
+            accepted = await cluster.writeIfFresh(physical, entry, ttl);
+          } catch (error) {
+            if (error.code !== "TIMEOUT" && error.code !== "UNAVAILABLE") throw error;
+          }
+          if (accepted === false) continue;
+          // An unknown outcome must be fenced too, but cannot be routed.
+          clearTimeout(state.physical.get(physical)?.timer);
+          state.physical.set(physical, { version: entry.version, retired: false, retries: 0, timer: null });
+          state.keepUntil = Math.max(state.keepUntil, clock.now() + maxTtlMs + refillDeadlineMs);
+          if (!accepted) continue;
           wrote = true;
         }
         copies.push(copy);
@@ -129,12 +172,16 @@ function createPlacement({ cluster, clock, publish }) {
     publish(key, []);
     return serial(state, async () => {
       let removed = 0;
-      for (const physical of state.physical) {
+      for (const [physical, record] of state.physical) {
+        clearTimeout(record.timer);
+        record.timer = null;
         try {
           // A duplicate or out-of-order notification may leave a newer value
           // intact. Keep its address for the next commit while B can still read it.
-          const deleted = await cluster.invalidate(physical, state.floor);
-          if (deleted !== false) {
+          const floor = state.floor;
+          const deleted = await cluster.invalidate(physical, floor);
+          // An empty key may accept an older floor while a timed-out write is pending.
+          if (deleted !== false && floor > record.version) {
             state.physical.delete(physical);
             removed++;
           }
@@ -148,6 +195,10 @@ function createPlacement({ cluster, clock, publish }) {
   }
 
   async function drain() {
+    closing = true;
+    for (const state of states.values()) {
+      for (const record of state.physical.values()) clearTimeout(record.timer);
+    }
     await Promise.allSettled([...states.values()].map(state => state.tail));
     states.clear();
   }

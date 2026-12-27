@@ -4,25 +4,37 @@ const { defaults } = require("../../contracts");
 const { createRouter } = require(".");
 
 // Same logical keys and slots as E4, isolated Redis storage via T1's bench namespace.
-async function checkCluster(cluster) {
+async function checkCluster(cluster, clock = Date) {
   const key = defaults.experiment.e4.fixedKeys[0];
   const entry = {
     key, version: 7, expiresAt: null,
     link: { id: 1, uuid: "t3-check", domain_id: null, address: key.split(":")[2],
       target: "https://example.org/t3-check", banned: false }
   };
-  const a = createRouter({ deps: { cluster } });
-  const b = createRouter();
+  const a = createRouter({ deps: { cluster, clock } });
+  const b = createRouter({ deps: { clock } });
   try {
     const owner = await cluster.getSlotOwner(key);
     assert.ok(await cluster.writeIfFresh(key, entry, 60000));
     const nodes = await cluster.collectClusterMetrics();
     assert.equal(nodes.filter(n => n.healthy && n.role === "master").length, 3);
     assert.equal(nodes.filter(n => n.healthy && n.role === "replica").length, 3);
+    let previous = [];
     for (const level of [0, 1, 2, 2, 1, 0]) {
+      const remaining = await cluster.remainingTtlMs(key);
       const route = await a.reconcile(key, level);
       assert.equal(route.level, level);
       assert.equal(new Set([owner.nodeId, ...route.copies.map(c => c.nodeId)]).size, level + 1);
+      for (const copy of route.copies) {
+        const ttl = await cluster.remainingTtlMs(copy.key);
+        assert.ok(ttl > 0 && ttl <= remaining);
+      }
+      for (const copy of previous.slice(level)) {
+        assert.equal(await cluster.remainingTtlMs(copy.key), 0);
+        assert.equal(await cluster.read(copy.key), null);
+        assert.equal(await cluster.writeIfFresh(copy.key, { ...entry, version: 6 }, 5000), false);
+      }
+      previous = route.copies;
     }
     const route = await a.reconcile(key, 2);
     b.setRoutes([route]);
@@ -37,6 +49,9 @@ async function checkCluster(cluster) {
       reads[(await cluster.getSlotOwner(physical)).nodeId]++;
     }
     assert.deepEqual(reads, { m1: 20, m2: 20, m3: 20 });
+    // B still knows both addresses. Fence the retired copy as well as the live one.
+    assert.equal((await a.reconcile(key, 1)).level, 1);
+    assert.equal(await cluster.read(route.copies[1].key), null);
     await cluster.invalidate(key, 8);
     assert.deepEqual(await a.invalidateReplicas(key, 8), { removed: 2, failedKeys: [] });
     for (const copy of route.copies) {

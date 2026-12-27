@@ -28,9 +28,11 @@ function createRouter({ config = defaults.config, deps = {} } = {}) {
     routeRead(key, strategy) {
       return closing ? [key] : routing.routeRead(key, strategy);
     },
-    recordRead: routing.recordRead,
+    recordRead(physical, elapsedMs, ok) {
+      if (!closing) routing.recordRead(physical, elapsedMs, ok);
+    },
     close() {
-      closing ??= placement.drain().then(() => routing.setRoutes([]));
+      closing ??= placement.drain().then(routing.clear);
       return closing;
     }
   };

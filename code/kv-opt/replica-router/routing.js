@@ -3,7 +3,22 @@ const { cooldownMs, weight, probeEvery } = defaults.router;
 
 function createRouting({ clock, random, config }) {
   let routes = new Map();
-  const feedback = new Map();
+  const averages = new Map();
+  // A physical key can leave and rejoin a route while reads are still in flight.
+  const retryAt = new Map();
+  let nextSweep = 0;
+
+  function coolDown(physical) {
+    const now = clock.now();
+    // Bound storage for withdrawn keys without scanning on the read path.
+    if (now >= nextSweep) {
+      for (const [key, deadline] of retryAt) {
+        if (deadline <= now) retryAt.delete(key);
+      }
+      nextSweep = now + cooldownMs;
+    }
+    retryAt.set(physical, now + cooldownMs);
+  }
 
   function makeRoute(key, copies) {
     const keys = [key, ...copies.map(copy => copy.key)];
@@ -14,7 +29,7 @@ function createRouting({ clock, random, config }) {
   }
 
   function forget(old, next) {
-    for (const k of old?.keys ?? []) if (!next?.keys.includes(k)) feedback.delete(k);
+    for (const k of old?.keys ?? []) if (!next?.keys.includes(k)) averages.delete(k);
   }
 
   function publish(key, copies) {
@@ -49,7 +64,7 @@ function createRouting({ clock, random, config }) {
   }
 
   function byLatency(route, keys) {
-    const average = k => feedback.get(k)?.average ?? Infinity;
+    const average = k => averages.get(k) ?? Infinity;
     route.reads++;
     // Mark at dispatch time so simultaneous first reads try different masters.
     const fresh = keys.find(k => !route.tried.has(k));
@@ -68,7 +83,7 @@ function createRouting({ clock, random, config }) {
     const route = routes.get(key);
     if (!route) return [key];
     const now = clock.now();
-    const keys = route.keys.filter(k => (feedback.get(k)?.retryAt ?? 0) <= now);
+    const keys = route.keys.filter(k => (retryAt.get(k) ?? 0) <= now);
     if (!keys.length) return [key];
     let target;
     if (strategy === "random") target = keys[Math.floor(random() * keys.length)];
@@ -78,22 +93,29 @@ function createRouting({ clock, random, config }) {
   }
 
   function recordRead(physical, elapsedMs, ok) {
-    // Kutt reports cold reads too. Only keep feedback for active candidates.
-    const primary = physical.startsWith(defaults.copyPrefix)
-      ? physical.replace(/^copy:[12]:\d+:/, "") : physical;
+    const isCopy = physical.startsWith(defaults.copyPrefix);
+    const primary = isCopy ? physical.replace(/^copy:[12]:\d+:/, "") : physical;
     const route = routes.get(primary);
-    if (!route?.keys.includes(physical)) return;
-    const previous = feedback.get(physical)?.average;
+    // Ignore cold primary reads, but keep failures from withdrawn copies.
+    if (!route && !isCopy) return;
     if (!ok) {
-      feedback.set(physical, { average: previous, retryAt: clock.now() + cooldownMs });
-      route.tried.delete(physical);
-    } else if (Number.isFinite(elapsedMs) && elapsedMs >= 0) {
+      coolDown(physical);
+      route?.tried.delete(physical);
+    } else if (route?.keys.includes(physical) && Number.isFinite(elapsedMs) && elapsedMs >= 0) {
+      // A concurrent success updates latency only, never the failure deadline.
+      const previous = averages.get(physical);
       const average = previous == null ? elapsedMs : previous * (1 - weight) + elapsedMs * weight;
-      feedback.set(physical, { average, retryAt: 0 });
+      averages.set(physical, average);
     }
   }
 
-  return { publish, setRoutes, routeRead, recordRead };
+  function clear() {
+    routes.clear();
+    averages.clear();
+    retryAt.clear();
+  }
+
+  return { publish, setRoutes, routeRead, recordRead, clear };
 }
 
 module.exports = { createRouting };
