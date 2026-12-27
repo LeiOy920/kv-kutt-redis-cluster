@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "at": 1800000000000,
+  "instanceId": "A",
+  "revision": 3,
+  "windowMs": 10000,
+  "requests": 200,
+  "errors": 1,
+  "qps": 20,
+  "p99Ms": 12,
+  "errorRate": 0.005,
+  "l1": {
+    "hits": 60,
+    "misses": 140,
+    "hitRate": 0.3,
+    "size": 70
+  },
+  "nodes": [
+    {
+      "nodeId": "m1",
+      "role": "master",
+      "masterId": null,
+      "healthy": true,
+      "readQps": 80,
+      "usedBytes": 123456
+    }
+  ],
+  "hot": [
+    {
+      "key": "link:default:abc",
+      "rate": 12,
+      "level": 1
+    }
+  ],
+  "routes": [
+    {
+      "key": "link:default:abc",
+      "copies": [
+        {
+          "key": "copy:1:2:link:default:abc",
+          "nodeId": "m2"
+        }
+      ]
+    }
+  ],
+  "reads": {
+    "original": 100,
+    "copy": 35,
+    "sql": 5,
+    "fallback": 2
+  },
+  "totals": {
+    "since": 1799999990000,
+    "original": 100,
+    "copy": 35,
+    "sql": 5,
+    "fallback": 2,
+    "redisReads": 144,
+    "l1Hits": 60,
+    "l1Misses": 140
+  }
+}

@@ -1,0 +1,29 @@
+[
+  {
+    "title": "均匀访问", "policy": {}, "masters": [35, 35, 35],
+    "A": { "qps": 53, "p99": 9 }, "B": { "qps": 52, "p99": 11 }
+  },
+  {
+    "title": "单键升温", "policy": { "detector": "sliding" }, "masters": [35, 35, 155],
+    "A": { "qps": 114, "p99": 68, "rate": 95, "level": 2, "errors": 3 },
+    "B": { "qps": 111, "p99": 57, "rate": 25, "level": 1, "errors": 1 }
+  },
+  {
+    "title": "跨主分流", "policy": { "detector": "sliding", "replicas": "adaptive" },
+    "masters": [75, 75, 75],
+    "A": { "qps": 114, "p99": 17, "rate": 62, "level": 2, "copies": 410 },
+    "B": { "qps": 111, "p99": 15, "rate": 58, "level": 2, "copies": 390 }
+  },
+  {
+    "title": "L1 命中", "policy": { "detector": "sliding", "replicas": "adaptive", "cache": "lru" },
+    "masters": [13, 12, 14],
+    "A": { "qps": 114, "p99": 5, "rate": 62, "level": 2, "copies": 70, "hits": 950 },
+    "B": { "qps": 111, "p99": 6, "rate": 58, "level": 2, "copies": 65, "hits": 910 }
+  },
+  {
+    "title": "B 超时", "policy": { "detector": "sliding", "replicas": "adaptive", "cache": "hot" },
+    "masters": [18, 17, 19],
+    "A": { "qps": 114, "p99": 12, "rate": 62, "level": 2, "copies": 155, "hits": 600 },
+    "B": null
+  }
+]

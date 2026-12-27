@@ -1,0 +1,13 @@
+{
+  "revision": 0,
+  "store": "cluster",
+  "detector": "off",
+  "replicas": "off",
+  "fixedKeys": [],
+  "fixedCount": 0,
+  "route": "roundRobin",
+  "cache": "off",
+  "capacity": 1000,
+  "invalidation": "hybrid",
+  "ttlMs": 3000
+}

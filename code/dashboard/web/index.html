@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Kutt KV 分布式监控与策略控制台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/vendor/echarts.min.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header><div class="wrap row">
+    <h1><span class="logo"></span><b>Kutt KV</b> 分布式监控与策略控制台</h1>
+    <nav>
+      <a href="http://127.0.0.1:3001" target="_blank" rel="noopener">Kutt 实例 A ↗</a>
+      <a href="http://127.0.0.1:3002" target="_blank" rel="noopener">Kutt 实例 B ↗</a>
+      <a href="#policy">策略配置 ↓</a>
+    </nav>
+  </div></header>
+  <main class="wrap">
+    <div class="row toolbar">
+      <div class="row"><h2>实时概览</h2><span class="tag" id="badge">连接中</span>
+        <small id="clock"></small></div>
+      <div class="modes" aria-label="数据模式">
+        <button data-mode="real">真实双实例</button><button data-mode="mock">模拟数据 Mock</button>
+      </div>
+    </div>
+    <div class="row" id="demo" hidden>
+      <strong>模拟数据 · 仅供演示</strong>
+      <div class="row">
+        <select id="frame" aria-label="演示场景">
+          <option value="0">0 · 均匀访问</option><option value="1">1 · 单键升温</option>
+          <option value="2">2 · 跨主分流</option><option value="3">3 · L1 命中</option>
+          <option value="4">4 · B 超时</option>
+        </select>
+        <button class="secondary" id="cycle">自动播放</button>
+      </div>
+    </div>
+    <div id="frameError" role="alert" hidden></div>
+    <div id="alert" role="alert" hidden></div>
+    <div class="grid kpis">
+      <article id="A"></article><article id="B"></article>
+      <article>
+        <div class="row"><h3 id="totalTitle">合计 QPS</h3><span class="tag blue">req/s</span></div>
+        <strong class="value" id="qps">—</strong>
+        <div class="row"><small>错误率</small><b id="errorRate">—</b></div>
+      </article>
+      <article>
+        <div class="row"><h3>合计 L1 命中率</h3><span class="tag purple">L1</span></div>
+        <strong class="value" id="hitRate">—</strong>
+        <div class="row"><small>命中 / 查询</small><b id="queries">—</b></div>
+      </article>
+    </div>
+    <div class="grid trends">
+      <article>
+        <div class="row"><h3>请求速率与 P99 延迟</h3><small>近 60 个采样点</small></div>
+        <div id="traffic" class="chart" role="img" aria-label="双实例 QPS 与 P99 延迟趋势"></div>
+      </article>
+      <article>
+        <div class="row"><h3>L1 命中率与读取来源</h3><small>近 10 秒窗口</small></div>
+        <div id="cacheChart" class="chart" role="img" aria-label="L1 命中率趋势"></div>
+        <div id="sources"></div>
+      </article>
+    </div>
+    <article>
+      <div class="row"><h3>Redis Cluster · 节点负载</h3><small id="nodeSource"></small></div>
+      <div class="grid cluster">
+        <div id="topology"></div>
+        <div id="load" class="chart" role="img" aria-label="节点读 QPS 与内存"></div>
+      </div>
+      <small>原生从节点 ≠ 应用层逻辑副本。连线表示 Redis 主从关系，逻辑副本的落点见下表。</small>
+    </article>
+    <article>
+      <div class="row"><h3>热点排行与逻辑副本</h3><small>Top 10 · 取双端最高等级与速率</small></div>
+      <div class="scroll"><table>
+        <thead><tr><th>热点键 / 固定主键</th><th>速率 (req/s)</th><th>热度</th><th>逻辑副本物理键</th><th>落点主节点</th></tr></thead>
+        <tbody id="keys"></tbody>
+      </table></div>
+    </article>
+    <article id="policy">
+      <div class="row"><h3>双端策略热切换</h3><b id="versions"></b></div>
+      <p id="lock"></p>
+      <form id="settings">
+        <fieldset disabled>
+          <label>存储方式<select name="store">
+            <option value="cluster">Redis 集群</option><option value="single">Redis 单机</option><option value="sql">SQL</option>
+          </select></label>
+          <label>热点检测<select name="detector">
+            <option value="off">关闭</option><option value="fixed">固定窗口</option>
+            <option value="sliding">滑动窗口</option><option value="cms">Count-Min Sketch</option>
+          </select></label>
+          <label>逻辑副本<select name="replicas">
+            <option value="off">关闭</option><option value="fixed">固定副本</option><option value="adaptive">自适应</option>
+          </select></label>
+          <label>读路由<select name="route">
+            <option value="random">随机</option><option value="roundRobin">轮询</option><option value="latency">延迟优先</option>
+          </select></label>
+          <label class="wide">固定主键（逗号分隔）<input name="fixedKeys" placeholder="link:default:k000001"></label>
+          <label>固定副本数<select name="fixedCount">
+            <option value="0">无</option><option value="1">1 份</option><option value="2">2 份</option>
+          </select></label>
+          <label>L1 本地缓存<select name="cache">
+            <option value="off">关闭</option><option value="lru">LRU</option>
+            <option value="lfu">LFU</option><option value="hot">仅热点</option>
+          </select></label>
+          <label>容量（条 / 实例）<input name="capacity" type="number" min="1" required></label>
+          <label>失效方式<select name="invalidation">
+            <option value="hybrid">混合</option><option value="pubsub">发布订阅</option><option value="ttl">仅 TTL</option>
+          </select></label>
+          <label>TTL（ms）<input name="ttlMs" type="number" min="1" required></label>
+          <div class="row actions"><button type="button" class="secondary" id="reset">重新读取</button>
+            <button class="primary" type="submit">同步应用到 A/B 双端</button></div>
+        </fieldset>
+      </form>
+      <div id="receipt" role="status" hidden></div>
+      <details><summary>查看 A/B 当前完整配置</summary><pre id="actual"></pre></details>
+    </article>
+  </main>
+</body>
+</html>
