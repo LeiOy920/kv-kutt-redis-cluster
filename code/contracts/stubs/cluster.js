@@ -1,4 +1,4 @@
-const { defaults, createKvError, buildCopyKey, validateEntry } = require("../validation");
+const { defaults, createKvError, getPrimaryKey, validateEntry } = require("../validation");
 const table = require("../fixtures/slot-table.json");
 
 function slotFor(key) {
@@ -51,24 +51,26 @@ function createCluster({ deps = {} } = {}) {
     async getMasterNodes() { return structuredClone(masters); },
     async read(key) { return structuredClone(current(key, clock.now())?.entry ?? null); },
     remainingTtlMs(key) {
+      getPrimaryKey(key);
       const now = clock.now();
       const record = current(key, now);
       return record?.entry ? record.until - now : 0;
     },
     // Cooling is not a SQL mutation. Retain the version so reheating at the same version works.
-    discardCopy(key) {
-      if (!key.startsWith(defaults.copyPrefix)) throw createKvError("INVALID", "Expected a copy");
+    discardCopy(key, version) {
+      if (getPrimaryKey(key) === key) throw createKvError("INVALID", "Expected a copy");
+      if (version !== undefined && (!Number.isSafeInteger(version) || version < 0)) {
+        throw createKvError("INVALID", "Invalid version");
+      }
       const record = current(key, clock.now());
-      if (record) record.entry = null;
+      if (!record || (version !== undefined && version < record.version)) return false;
+      const active = !!record.entry;
+      record.entry = null;
+      return active;
     },
     async writeIfFresh(key, entry, ttlMs) {
       validateEntry(entry);
-      if (key !== entry.key) {
-        const [, index, salt] = String(key).split(":");
-        if (key !== buildCopyKey(Number(index), Number(salt), entry.key)) {
-          throw createKvError("INVALID", "Wrong physical key");
-        }
-      }
+      if (getPrimaryKey(key) !== entry.key) throw createKvError("INVALID", "Wrong physical key");
       const now = clock.now();
       const until = Math.min(entry.expiresAt ?? Infinity, now + Math.min(ttlMs, defaults.cluster.maxTtlMs));
       if (!Number.isSafeInteger(ttlMs) || until <= now || entry.link.banned || entry.link.password ||

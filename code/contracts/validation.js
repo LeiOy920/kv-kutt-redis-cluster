@@ -48,6 +48,16 @@ function buildCopyKey(copyIndex, salt, primaryKey) {
   return defaults.copyPrefix + copyIndex + ":" + salt + ":" + primaryKey;
 }
 
+function getPrimaryKey(key) {
+  const copy = typeof key === "string" && /^copy:([12]):(\d+):(.+)$/.exec(key);
+  if (!copy) {
+    parseLinkKey(key);
+    return key;
+  }
+  check(buildCopyKey(+copy[1], +copy[2], copy[3]) === key, "Invalid copy key");
+  return copy[3];
+}
+
 const choices = {
   store: ["sql", "single", "cluster"],
   detector: ["off", "fixed", "sliding", "cms"],
@@ -106,6 +116,6 @@ function validateCommitEvent(event) {
 }
 
 module.exports = {
-  defaults, ERROR_CODES, createKvError, buildLinkKey, parseLinkKey, buildCopyKey,
+  defaults, ERROR_CODES, createKvError, buildLinkKey, parseLinkKey, buildCopyKey, getPrimaryKey,
   validateConfig, validateEntry, validateCommitEvent
 };

@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createFakeClock, createFakeSlotTable, createCluster, createRouter, defaults } = require("..");
+const { setImmediate } = require("node:timers/promises");
+const { buildCopyKey, createFakeClock, createFakeSlotTable, createCluster, createRouter, defaults } = require("..");
 const entry = require("../fixtures/entry.json");
 const { key } = entry;
 
@@ -51,13 +52,86 @@ test("cluster TTL, business expiration, version guard and public-only admission"
     assert.equal(await cluster.writeIfFresh(key, { ...entry, link: { ...entry.link, ...field } }, 50), false);
   }
   assert.ok(await cluster.writeIfFresh(key, { ...entry, expiresAt: 110 }, 5000));
+  assert.equal(cluster.remainingTtlMs(key), 10);
   clock.advance(10);
+  assert.equal(cluster.remainingTtlMs(key), 0);
   assert.equal(await cluster.read(key), null);
   assert.equal(await cluster.writeIfFresh(key, { ...entry, expiresAt: 110 }, 50), false);
   assert.ok(await cluster.writeIfFresh(key, entry, 90000));
   clock.advance(defaults.cluster.maxTtlMs);
   assert.equal(await cluster.read(key), null);
   assert.equal(await cluster.writeIfFresh(key, { ...entry, version: 6 }, 50), false);
+  await cluster.close();
+});
+
+test("synchronous copy cleanup protects newer data and keeps the original version guard", async () => {
+  const clock = createFakeClock();
+  const cluster = createCluster({ deps: { clock } });
+  const copy = buildCopyKey(2, 63, key);
+  const older = { ...entry, version: 6 };
+  assert.equal(cluster.remainingTtlMs(copy), 0);
+  assert.equal(cluster.discardCopy(copy), false);
+  await cluster.writeIfFresh(copy, entry, 100);
+  clock.advance(10);
+  assert.equal(cluster.discardCopy(copy, 6), false);
+  assert.deepEqual(await cluster.read(copy), entry);
+  assert.equal(cluster.remainingTtlMs(copy), 90);
+  assert.equal(cluster.discardCopy(copy, 7), true);
+  assert.equal(cluster.remainingTtlMs(copy), 0);
+  assert.equal(await cluster.read(copy), null);
+  assert.equal(cluster.discardCopy(copy), false);
+  assert.equal(await cluster.writeIfFresh(copy, older, 100), false);
+  assert.equal(await cluster.writeIfFresh(copy, entry, 100), true);
+  assert.equal(cluster.discardCopy(copy), true);
+  assert.equal(await cluster.writeIfFresh(copy, entry, 100), true);
+  assert.equal(cluster.discardCopy(copy, 9), true);
+  assert.equal(await cluster.invalidate(copy, 8), true);
+  assert.equal(cluster.remainingTtlMs(copy), 0);
+  assert.equal(await cluster.writeIfFresh(copy, entry, 100), false);
+  assert.equal(await cluster.writeIfFresh(copy, { ...entry, version: 8 }, 100), true);
+  clock.advance(100);
+  assert.equal(cluster.discardCopy(copy, 8), false);
+  assert.equal(await cluster.writeIfFresh(copy, older, 100), false);
+  clock.set(10 + defaults.cluster.versionGuardMs);
+  assert.equal(await cluster.writeIfFresh(copy, older, 100), true);
+  await cluster.close();
+});
+
+test("synchronous TTL and cleanup reject malformed keys, primary cleanup and invalid versions", () => {
+  const cluster = createCluster();
+  const invalid = { code: "INVALID" };
+  for (const bad of [null, "x", "link:bad", "copy:1:0:x", "copy:1:01:" + key, "copy:1:64:" + key, "copy:3:0:" + key]) {
+    assert.throws(() => cluster.remainingTtlMs(bad), invalid);
+    assert.throws(() => cluster.discardCopy(bad), invalid);
+  }
+  assert.throws(() => cluster.discardCopy(key), invalid);
+  for (const version of [-1, 1.5, "8", null, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => cluster.discardCopy(buildCopyKey(1, 0, key), version), invalid);
+  }
+});
+
+test("reconcile awaits asynchronous TTL lookup and copy cleanup", async () => {
+  const clock = createFakeClock();
+  const fake = createCluster({ deps: { clock } });
+  const cluster = {
+    ...fake,
+    async remainingTtlMs(key) { return fake.remainingTtlMs(key); },
+    async discardCopy(key) {
+      await setImmediate();
+      return fake.discardCopy(key);
+    }
+  };
+  const router = createRouter({ deps: { clock, cluster } });
+  await cluster.writeIfFresh(key, entry, 100);
+  clock.advance(37);
+  const route = await router.reconcile(key, 1);
+  assert.equal(route.level, 1);
+  const copy = route.copies[0].key;
+  assert.equal(fake.remainingTtlMs(copy), 63);
+  await router.reconcile(key, 0);
+  assert.equal(fake.remainingTtlMs(copy), 0);
+  assert.equal(await cluster.read(copy), null);
+  await router.close();
   await cluster.close();
 });
 
