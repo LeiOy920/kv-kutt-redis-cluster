@@ -53,6 +53,7 @@ export function buildLinkKey(domainId: DomainId | undefined, address: string): s
 /** Decoded IDs are strings. The default domain maps to null. */
 export function parseLinkKey(key: string): { domainId: string | null; address: string };
 export function buildCopyKey(copyIndex: 1 | 2, salt: number, primaryKey: string): string;
+export function getPrimaryKey(key: string): string;
 /** Validators return the original object or throw a KvError with code INVALID. */
 export function validateConfig(input: unknown): KvConfig;
 export function validateEntry(input: unknown): Entry;
@@ -119,6 +120,8 @@ export interface ClusterClient {
   getSlotOwner(key: string): Promise<SlotOwner>;
   getMasterNodes(): Promise<{ nodeId: string; role: "master"; healthy: boolean }[]>;
   read(key: string): Promise<Entry | null>;
+  remainingTtlMs(key: string): Promise<number> | number;
+  discardCopy(key: string, version?: number): Promise<boolean> | boolean;
   writeIfFresh(key: string, entry: Entry, ttlMs: number): Promise<boolean>;
   invalidate(key: string, version: number): Promise<boolean>;
   collectClusterMetrics(): Promise<NodeMetric[]>;
@@ -126,7 +129,7 @@ export interface ClusterClient {
 }
 export interface FakeCluster extends ClusterClient {
   remainingTtlMs(key: string): number;
-  discardCopy(key: string): void;
+  discardCopy(key: string, version?: number): boolean;
 }
 export interface HotDetector {
   observe(key: string, now?: number): Detection;

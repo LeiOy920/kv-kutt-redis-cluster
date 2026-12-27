@@ -1,5 +1,5 @@
 const {
-  defaults, createKvError, buildCopyKey, parseLinkKey, validateEntry
+  defaults, createKvError, getPrimaryKey, validateEntry
 } = require("../../contracts");
 
 // Only reads issue HMGET, including misses. TIME checks admission and expiry
@@ -13,7 +13,17 @@ if op == 'read' then
   if tonumber(fields[1] or '0') > now then return fields[2] end
   return nil
 end
+if op == 'ttl' then
+  local until_ms = tonumber(redis.call('HGET', key, 'until') or '0')
+  return until_ms > now and until_ms - now or 0
+end
 local floor = tonumber(redis.call('HGET', key, 'version') or '-1')
+if op == 'discard' then
+  if floor < 0 or (ARGV[2] ~= '' and tonumber(ARGV[2]) < floor) then return 0 end
+  local until_ms = tonumber(redis.call('HGET', key, 'until') or '0')
+  redis.call('HDEL', key, 'data', 'until')
+  return until_ms > now and 1 or 0
+end
 local version = tonumber(ARGV[2])
 if version < floor then return 0 end
 if op == 'invalidate' then
@@ -26,18 +36,6 @@ end
 redis.call('HSET', key, 'version', ARGV[2])
 redis.call('PEXPIRE', key, ARGV[3])
 return 1`;
-
-function primary(key) {
-  const copy = typeof key === "string" && /^copy:([12]):(\d+):(.+)$/.exec(key);
-  if (!copy) {
-    parseLinkKey(key);
-    return key;
-  }
-  if (buildCopyKey(+copy[1], +copy[2], copy[3]) !== key) {
-    throw createKvError("INVALID", "Invalid copy key");
-  }
-  return copy[3];
-}
 
 function checkEntry(key, entry) {
   if (validateEntry(entry).key !== key) throw createKvError("INVALID", "Wrong physical key");
@@ -52,7 +50,7 @@ function createMapping(run, clock, bench) {
 
   return {
     async read(key) {
-      const logical = primary(key);
+      const logical = getPrimaryKey(key);
       const data = await execute(key, "read");
       if (data == null) return null;
       let entry;
@@ -63,8 +61,22 @@ function createMapping(run, clock, bench) {
       return entry.expiresAt !== null && entry.expiresAt <= clock.now() ? null : entry;
     },
 
+    async remainingTtlMs(key) {
+      getPrimaryKey(key);
+      const ms = Number(await execute(key, "ttl"));
+      return Number.isSafeInteger(ms) ? Math.max(0, ms) : 0;
+    },
+
+    async discardCopy(key, version) {
+      if (getPrimaryKey(key) === key) throw createKvError("INVALID", "Expected a copy");
+      if (version !== undefined && (!Number.isSafeInteger(version) || version < 0)) {
+        throw createKvError("INVALID", "Invalid version");
+      }
+      return !!await execute(key, "discard", version ?? "");
+    },
+
     async writeIfFresh(key, entry, ttlMs) {
-      checkEntry(primary(key), entry);
+      checkEntry(getPrimaryKey(key), entry);
       if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || entry.link.banned || entry.link.password) return false;
       const now = clock.now();
       const until = Math.min(now + Math.min(ttlMs, bench?.ttlMs ?? maxTtlMs), entry.expiresAt ?? Infinity);
@@ -73,7 +85,7 @@ function createMapping(run, clock, bench) {
     },
 
     async invalidate(key, version) {
-      primary(key);
+      getPrimaryKey(key);
       if (!Number.isSafeInteger(version) || version < 0) throw createKvError("INVALID", "Invalid version");
       return !!await execute(key, "invalidate", version, guard);
     }

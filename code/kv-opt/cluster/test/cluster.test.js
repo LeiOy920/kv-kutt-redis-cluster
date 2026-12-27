@@ -54,6 +54,8 @@ test("caches one concurrent CLUSTER SLOTS request, refreshes explicitly and on r
   assert.equal(requests, 6);
   failure = "Command timed out";
   await assert.rejects(cluster.read(key), { code: "TIMEOUT" });
+  await assert.rejects(cluster.remainingTtlMs(key), { code: "TIMEOUT" });
+  await assert.rejects(cluster.discardCopy(buildCopyKey(1, 0, key)), { code: "TIMEOUT" });
   client.cluster = async () => [];
   await assert.rejects(cluster.refreshSlots(), { code: "UNAVAILABLE" });
   await cluster.close();
@@ -71,11 +73,21 @@ function fakeRedis(clock) {
       assert.match(script, /redis.call\('TIME'\)/);
       assert.equal(script.match(/'HMGET'/g).length, 1);
       assert.match(script, /if op == 'read' then\s+local fields = redis.call\('HMGET', key, 'until', 'data'\)/);
+      assert.doesNotMatch(script, /PTTL/i);
       assert.match(script, /redis.call\('PEXPIRE', key, ARGV\[3\]\)/);
       const now = clock.now();
       if (rows.get(physical)?.guardUntil <= now) rows.delete(physical);
       const last = rows.get(physical);
       if (op === "read") return last?.until > now ? last.data : null;
+      if (op === "ttl") return last?.until > now ? last.until - now : 0;
+      if (op === "discard") {
+        assert.ok(version === "" || Number.isSafeInteger(version));
+        if (!last || (version !== "" && version < last.version)) return 0;
+        const active = last.until > now;
+        delete last.data;
+        delete last.until;
+        return active ? 1 : 0;
+      }
       if (version < last?.version || (op === "invalidate" && version === last?.version)) return 0;
       if (op === "write" && (until <= now || deadline < now)) return 0;
       rows.set(physical, { version, data, until, guardUntil: now + guard });
@@ -83,6 +95,84 @@ function fakeRedis(clock) {
     }
   };
 }
+
+test("remaining TTL follows server time and logical expiry independently of the version guard", async () => {
+  const clock = createFakeClock(100);
+  const server = createFakeClock(100);
+  const client = fakeRedis(server);
+  const cluster = createCluster({ deps: { clock, client } });
+  const copy = buildCopyKey(2, 63, key);
+  assert.equal(await cluster.remainingTtlMs(key), 0);
+  await cluster.writeIfFresh(key, { ...entry, expiresAt: 600 }, 1000);
+  await cluster.writeIfFresh(copy, entry, 750);
+  assert.equal(await cluster.remainingTtlMs(key), 500);
+  assert.equal(await cluster.remainingTtlMs(copy), 750);
+  server.advance(137);
+  assert.equal(await cluster.remainingTtlMs(key), 363);
+  assert.equal(await cluster.remainingTtlMs(copy), 613);
+  server.advance(363);
+  assert.equal(await cluster.remainingTtlMs(key), 0);
+  assert.equal(client.rows.get(key).guardUntil, 120100);
+  await cluster.invalidate(copy, 8);
+  assert.equal(await cluster.remainingTtlMs(copy), 0);
+});
+
+test("discard preserves the floor and guard, allows reheating and protects newer copies", async () => {
+  const clock = createFakeClock();
+  const client = fakeRedis(clock);
+  const cluster = createCluster({ deps: { clock, client } });
+  const copy = buildCopyKey(1, 0, key);
+  const older = { ...entry, version: 6 };
+  assert.equal(await cluster.discardCopy(copy), false);
+  assert.equal(client.rows.size, 0);
+  await cluster.writeIfFresh(copy, entry, 100);
+  clock.advance(10);
+  assert.equal(await cluster.discardCopy(copy, 6), false);
+  assert.deepEqual(await cluster.read(copy), entry);
+  assert.equal(await cluster.remainingTtlMs(copy), 90);
+  assert.equal(await cluster.discardCopy(copy, 7), true);
+  assert.deepEqual(client.rows.get(copy), { version: 7, guardUntil: 120000 });
+  assert.equal(await cluster.read(copy), null);
+  assert.equal(await cluster.remainingTtlMs(copy), 0);
+  assert.equal(await cluster.discardCopy(copy), false);
+  assert.equal(await cluster.writeIfFresh(copy, older, 100), false);
+  assert.equal(await cluster.writeIfFresh(copy, entry, 100), true);
+  assert.equal(await cluster.discardCopy(copy), true);
+  assert.equal(await cluster.writeIfFresh(copy, entry, 100), true);
+  assert.equal(await cluster.discardCopy(copy, 9), true);
+  assert.equal(await cluster.invalidate(copy, 8), true);
+  assert.equal(await cluster.writeIfFresh(copy, entry, 100), false);
+  assert.equal(await cluster.writeIfFresh(copy, { ...entry, version: 8 }, 100), true);
+  clock.advance(100);
+  assert.equal(await cluster.discardCopy(copy, 8), false);
+  assert.deepEqual(client.rows.get(copy), { version: 8, guardUntil: 120010 });
+});
+
+test("TTL and discard use the benchmark namespace and leave ordinary copies alone", async () => {
+  const clock = createFakeClock();
+  const client = fakeRedis(clock);
+  const cluster = createCluster({ deps: { clock, client } });
+  const bench = createCluster({ deps: { clock, client, bench: { runId: "run", ttlMs: 200 } } });
+  const copy = buildCopyKey(1, 1, key);
+  await cluster.writeIfFresh(copy, entry, 500);
+  await bench.writeIfFresh(copy, entry, 500);
+  assert.equal(await bench.remainingTtlMs(copy), 200);
+  assert.equal(await bench.discardCopy(copy), true);
+  assert.equal(await bench.remainingTtlMs(copy), 0);
+  assert.equal(await cluster.remainingTtlMs(copy), 500);
+});
+
+test("TTL and discard reject malformed keys and discard requires a copy and a valid optional version", async () => {
+  const cluster = createCluster({ deps: { client: {} } });
+  for (const bad of [null, "x", "link:bad", "copy:1:0:x", "copy:1:01:" + key, "copy:1:64:" + key, "copy:3:0:" + key]) {
+    await assert.rejects(cluster.remainingTtlMs(bad), invalid);
+    await assert.rejects(cluster.discardCopy(bad), invalid);
+  }
+  await assert.rejects(cluster.discardCopy(key), invalid);
+  for (const version of [-1, 1.5, "8", null, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(cluster.discardCopy(buildCopyKey(1, 0, key), version), invalid);
+  }
+});
 
 test("atomic floor permits equal-version refill and rejects old writes and out-of-order invalidations", async () => {
   const clock = createFakeClock(10);

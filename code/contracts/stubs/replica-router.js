@@ -28,7 +28,7 @@ function createRouter({ config = defaults.config, deps = {} } = {}) {
           const physical = buildCopyKey(index, salt, key);
           const { nodeId } = await cluster.getSlotOwner(physical);
           if (used.has(nodeId)) continue;
-          const ttl = cluster.remainingTtlMs?.(key) ?? defaults.cluster.maxTtlMs;
+          const ttl = await cluster.remainingTtlMs?.(key) ?? defaults.cluster.maxTtlMs;
           if (await cluster.writeIfFresh(physical, entry, ttl)) {
             copies.push({ key: physical, nodeId });
             used.add(nodeId);
@@ -37,9 +37,9 @@ function createRouter({ config = defaults.config, deps = {} } = {}) {
         }
       }
     }
-    // The in-memory cluster can reclaim a copy without inventing a new SQL version.
+    // Cooling a copy leaves its SQL version unchanged.
     for (const old of routes.get(key) ?? []) {
-      if (!copies.some(copy => copy.key === old.key)) cluster.discardCopy?.(old.key);
+      if (!copies.some(copy => copy.key === old.key)) await cluster.discardCopy?.(old.key);
     }
     if (copies.length) routes.set(key, copies);
     else routes.delete(key);
