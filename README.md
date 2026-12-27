@@ -12,7 +12,12 @@
 | **T4** | 2 人小组 · 本地缓存、跨实例失效与 E6 | `code/kv-opt/local-cache/` | `feat/local-cache` | 待接入 |
 | **T5** | 全员 · 正式 E1–E8 跑分汇总、Word、PPT 与答辩 | `交付物/`（实验原始输出放 `results/`，已忽略） | — | 待执行 |
 
-> 仅修改本小组专属目录，公共接口规范、任务书与进度统一维护在记录区（入口见 [AGENTS.md](AGENTS.md)）。设置 `KV_USE_REAL_MODULES=1` 后，Kutt 主干会自动加载 `code/kv-opt/*` 与 `code/dashboard/` 中的真实实现，尚未交付的算法模块自动回落到 `code/contracts/stubs/` 模拟实现。
+> 仅修改本小组专属目录，完整项目文档、小组任务书与最新进度均在本仓库 `docs/` 目录中维护：
+> - 进度与交接：[docs/00-进度与交接.md](docs/00-进度与交接.md)
+> - 分工与排期：[docs/03-分工与排期.md](docs/03-分工与排期.md)（任务书：[T1](docs/成员任务书/T1-平台底座与压测.md)｜[T2 热点检测](docs/成员任务书/T2-热点检测小组.md)｜[T3 动态副本](docs/成员任务书/T3-动态副本小组.md)｜[T4 本地缓存](docs/成员任务书/T4-本地缓存小组.md)）
+> - 开发协作与接口规范：[docs/06-统一开发与协作指南.md](docs/06-统一开发与协作指南.md)｜[docs/07-模块接口详细规范.md](docs/07-模块接口详细规范.md)｜[docs/08-实验执行细则.md](docs/08-实验执行细则.md)
+>
+> 设置 `KV_USE_REAL_MODULES=1` 后，Kutt 主干会自动加载 `code/kv-opt/*` 与 `code/dashboard/` 中的真实实现，尚未交付的算法模块自动回落到 `code/contracts/stubs/` 模拟实现。
 
 ## 快速启动
 
