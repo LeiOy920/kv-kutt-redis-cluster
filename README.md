@@ -1,40 +1,86 @@
-# 分布式 KV 短链接项目
+# 分布式 KV 短链接系统（基于 Kutt v3.2.7 与 Redis Cluster）
 
-T1 维护根目录、`code/contracts/` 和 [Kutt v3.2.7](https://github.com/thedevs-network/kutt/tree/v3.2.7)（提交 `d29825d2eed1db60df30443a092d3dcf3c551901`，[MIT](code/kutt/LICENSE)）。
+本项目围绕高并发短链接场景的热点倾斜问题，基于 [Kutt v3.2.7](https://github.com/thedevs-network/kutt/tree/v3.2.7)（上游提交 `d29825d2eed1db60df30443a092d3dcf3c551901`，[MIT](code/kutt/LICENSE)）与 3 主 3 从 Redis Cluster 构建实验平台，研究应用层**热点检测**、**动态逻辑副本与读路由**、**本地缓存与跨实例失效**三项优化的吞吐、P99 延迟、内存与一致性权衡。
 
-- T2 维护 `deploy/` 与 `code/kv-opt/cluster/`。T3、T4、T5 分别维护 `code/kv-opt/` 下的 `hot-detector/`、`replica-router/`、`local-cache/`。
-- T6 维护 `code/dashboard/`，T7 维护 `tests/`。本机实验输出放入 `results/`，最终提交材料放入 `交付物/`。
+## 分工与目录所有权（T1 平台总控 + T2–T4 算法小组）
 
-在开发根目录用 Node.js 22 或 24 快速自测契约和内存模拟模块，无需 Docker。
+| 编号 | 人数与定位 | 专属目录 | 开发分支 | 状态 |
+|---|---|---|---|---|
+| **T1** | 1 人（组长 · 平台底座、监控大屏与压测总控） | 根目录、`code/kutt/`、`code/contracts/`、`deploy/`、`code/kv-opt/cluster/`、`code/dashboard/`、`tests/`、`交付物/` | `main` | ✅ 平台已验收就绪 |
+| **T2** | 2 人小组 · 热点检测与 E3 离线评测 | `code/kv-opt/hot-detector/` | `feat/hot-detector` | 待接入 |
+| **T3** | 2 人小组 · 动态逻辑副本与读路由 | `code/kv-opt/replica-router/` | `feat/replica-router` | 待接入 |
+| **T4** | 2 人小组 · 本地缓存、跨实例失效与 E6 | `code/kv-opt/local-cache/` | `feat/local-cache` | 待接入 |
+| **T5** | 全员 · 正式 E1–E8 跑分汇总、Word、PPT 与答辩 | `交付物/`（实验原始输出放 `results/`，已忽略） | — | 待执行 |
+
+> 仅修改本小组专属目录，公共接口规范、任务书与进度统一维护在记录区（入口见 [AGENTS.md](AGENTS.md)）。设置 `KV_USE_REAL_MODULES=1` 后，Kutt 主干会自动加载 `code/kv-opt/*` 与 `code/dashboard/` 中的真实实现，尚未交付的算法模块自动回落到 `code/contracts/stubs/` 模拟实现。
+
+## 快速启动
+
+### 1. 一键启动 3 主 3 从 Redis Cluster 与双 Kutt 实例
+
+首次运行前复制 `deploy/.env.example` 为本机 `deploy/.env`（已忽略，切勿提交）并替换占位凭据，详见 [deploy/README.md](deploy/README.md)：
 
 ```powershell
-Set-Location code/contracts
+Copy-Item -LiteralPath deploy/.env.example -Destination deploy/.env
+docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml ps -a
+```
+
+- **Kutt 实例 A**：`http://127.0.0.1:3001`（`KV_INSTANCE_ID=A`，`NODE_APP_INSTANCE=0`）
+- **Kutt 实例 B**：`http://127.0.0.1:3002`（`KV_INSTANCE_ID=B`，`NODE_APP_INSTANCE=1`）
+- 停止环境：`docker compose -f deploy/docker-compose.yml down`（保留数据卷；清库重建加 `-v`）
+
+### 2. 启动 Kutt 风格监控与策略控制面板
+
+在 `code/dashboard/` 下启动（支持实时监控双实例与 6 节点负载、策略热切换与单端失败自动回滚、以及 5 帧 Mock 演示）：
+
+```powershell
+Set-Location code/dashboard
 npm.cmd ci
-npm.cmd test
+# 终端一（可选，提供 5 帧 Mock 演示数据，端口 3101）
+npm.cmd run mock
+# 终端二（面板与同源代理，端口 3100；KV_ADMIN_TOKEN 须与 deploy/.env 一致）
+$env:KV_ADMIN_TOKEN = '<同 deploy/.env>'
+npm.cmd start
 ```
 
-协作与联调请查阅项目记录包中的《06-统一开发与协作指南》。本机记录入口见 [AGENTS.md](AGENTS.md)。
+打开 `http://127.0.0.1:3100`，右上角可在“真实双实例”与“模拟数据 Mock”间切换。
 
-## T2 双实例启动
+### 3. 运行压测编排与自动出图（Python 3.11）
 
-在开发根目录运行。以下命令假设 Docker 网络 `kv-net` 已有 PostgreSQL 16 服务 `postgres` 和两个独立的 Redis 7.2 服务 `queue-redis`、`single-redis`。在仓库外准备 `$env:KV_ENV_FILE` 指向的 Docker 环境文件，每行一个 `NAME=value`。
-
-- 设置 `DB_CLIENT=pg`、`DB_HOST=postgres`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`、`JWT_SECRET`，两端共享同一数据库和签名密钥。
-- 设置 `REDIS_ENABLED=true`、`REDIS_HOST=queue-redis`、`KV_SINGLE_REDIS_HOST=single-redis`，有密码时分别设置 `REDIS_PASSWORD` 和 `KV_SINGLE_REDIS_PASSWORD`。更换业务库时同步更换隔离的 Redis 实例，旧库残留的映射和版本下限会干扰新库。实验 reset 不删除外部 Redis 版本下限。
-- 仅在隔离实验网络设置 `KV_EXPERIMENT_MODE=1`、`KV_ADMIN_TOKEN`、`KV_INTERNAL_TOKEN`，推荐以 `KV_STORE=sql` 启动。设置 `KV_USE_REAL_MODULES=1` 加载镜像中已有的 T2–T6 模块，模块变动后重新构建。双端配置了 `KV_PEER_URL` 时，缺少共享 Cluster 适配器的 cluster 读取会回源 SQL，计入 fallback，不能用于 Cluster 跑分。
+详细参数与指标口径见 [tests/README.md](tests/README.md)：
 
 ```powershell
-docker build -f code/kutt/Dockerfile.kv -t kv-kutt .
-docker run --rm --network kv-net --env-file "$env:KV_ENV_FILE" kv-kutt npm run migrate
-docker run -d --name app-a --network kv-net --env-file "$env:KV_ENV_FILE" -p 127.0.0.1:3001:3000 -e KV_INSTANCE_ID=A -e NODE_APP_INSTANCE=0 -e KV_PEER_URL=http://app-b:3000 kv-kutt
-docker run -d --name app-b --network kv-net --env-file "$env:KV_ENV_FILE" -p 127.0.0.1:3002:3000 -e KV_INSTANCE_ID=B -e NODE_APP_INSTANCE=1 -e KV_PEER_URL=http://app-a:3000 kv-kutt
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r tests/requirements.txt
+.\.venv\Scripts\python.exe tests/scripts/run.py --experiment all --mode formal --seed 42 --dry-run
+
+# 针对运行中的双实例环境执行烟测与出图（需在当前终端配置管理凭据与实验令牌）
+$env:KV_EXPERIMENT_MODE = '1'
+.\.venv\Scripts\python.exe tests/scripts/run.py --experiment smoke --mode local --seed 42
+.\.venv\Scripts\python.exe tests/scripts/plot.py --manifest "results/<批次号>/manifest.json"
 ```
 
-迁移成功后再启动 A/B，默认入口为 `node server/server.js --production`。要保存实验文件，在两条启动命令的镜像名前都加 `--mount "type=bind,source=$PWD\results,target=/app/results"`。结束时运行 `docker stop app-a app-b`。
+## 各模块离线自测命令
 
-## T5 / T7 实验入口
+Windows PowerShell 若禁止 `npm.ps1`，统一使用 `npm.cmd`：
 
-宿主机进程设置相同的 `KV_EXPERIMENT_MODE=1`、`KV_ADMIN_TOKEN`、`KV_INTERNAL_TOKEN`。导入和写操作使用专用测试账号的 `KV_API_KEY`，未提供时用 `KV_ADMIN_EMAIL` 和 `KV_ADMIN_PASSWORD` 登录。凭据不写入计划或请求文件。仅运行可信计划，`instances` 按 A、B 顺序列出实例地址。
+```powershell
+# 契约与内存模拟模块（39 项）
+npm.cmd --prefix code/contracts ci; npm.cmd --prefix code/contracts test
+# Kutt 事务版本、三层解析与双实例控制回归（28 项）
+node --test code/kutt/test/*.test.js
+# Redis Cluster 访问层、节点指标与 E1 纯 KV 压测（15 项）
+npm.cmd --prefix code/kv-opt/cluster ci; npm.cmd --prefix code/kv-opt/cluster test
+# 监控 API、自动回滚与面板代理（23 项）
+npm.cmd --prefix code/dashboard ci; npm.cmd --prefix code/dashboard test
+# Locust 压测编排与自动出图（17 项）
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+```
+
+## 实验适配器 `code/contracts/bench.js`（供 T4 E6 与 T1 编排调用）
+
+宿主机进程需设置与容器一致的 `KV_EXPERIMENT_MODE=1`、`KV_ADMIN_TOKEN`、`KV_INTERNAL_TOKEN`，并提供测试账号的 `KV_API_KEY`（或 `KV_ADMIN_EMAIL` 与 `KV_ADMIN_PASSWORD`）：
 
 ```powershell
 node code/contracts/bench.js --plan plan.json --op seed --limit 100
@@ -45,10 +91,10 @@ node code/contracts/bench.js --plan plan.json --op mutate --input req.json
 node code/contracts/bench.js --plan plan.json --op stop-run
 ```
 
-每次运行使用新 `runId`，计划需包含 `experiment` 和 `instances`，可参考 [E6 样例](code/contracts/fixtures/plan-e6.json)。`seed` 默认使用计划中的 `datasetSize` 和 `targetPrefix`，只处理当前账号默认域的合成短码。写请求示例如下。
+CommonJS 可从 `code/contracts/bench.js` 直接导入 `seed`、`reset`、`check`、`mutate`、`armDrop`、`startRun`、`stopRun`。T4 编写 E6 脚本时先调 `armDrop({ instances, instanceId: "B", eventId })`，再用同一 `eventId` 调 `mutate({ ...request, instances })`，写入返回从 `X-KV-Commit` 解码并校验的提交事件。
 
-```json
-{"instanceId":"A","op":"update","key":"link:default:k000001","target":"https://example.org/v2/k000001","eventId":"E6-42"}
-```
+## 容器构建与算法小组真机联调提示
 
-CommonJS 可从 `code/contracts/bench.js` 导入 `seed(plan)`、`reset(plan)`、`check(plan)`、`startRun(plan)`、`stopRun(plan)`。E6 先调用 `armDrop({instances,instanceId:"B",eventId})`，再用同一事件号调用 `mutate({...request,instances})`。写入返回解码后的提交事件。若提交头缺失或不匹配，先核对业务数据再决定是否重试。回滚时对两端分别读取当前 revision，PUT 完整配置并设置 `store=sql`、`detector=replicas=cache=off`，复读配置后用原始样本运行 check。
+- `code/kutt/Dockerfile.kv` 从仓库根目录构建（`docker build -f code/kutt/Dockerfile.kv -t kv-kutt:local .`），会自动为 `code/kv-opt/*` 和 `code/dashboard` 下存在 `package-lock.json` 的模块执行 `npm ci --omit=dev`。
+- T2、T3、T4 在各自目录完成代码与离线单测后，只需在本机执行 `docker compose -f deploy/docker-compose.yml up -d --build` 重建应用镜像，即可在真实 3 主 3 从集群与 `http://127.0.0.1:3100` 监控大屏中验证真实效果。
+- 更换 PostgreSQL 业务库时须同步清理或隔离外部 Redis 实例，避免旧版本下限阻塞新库回填。

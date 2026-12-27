@@ -1,4 +1,4 @@
-# T7 短链负载实验
+# T1 短链负载实验与自动出图（E1–E8）
 
 从仓库根目录用 Windows PowerShell 5.1 执行。需要 Python 3.11、Git、Node.js 22 或更新版本。单元测试在临时目录启动回环 HTTP 服务、真实 Locust 和 Node 子进程，不需要 Docker 或管理凭据。
 
@@ -39,7 +39,7 @@ $env:KV_EXPERIMENT_MODE = '1'
 
 每个 `results/<runId>/` 保留 plan、meta、summary 及原始文件。meta 记录提交、命令、主机和 Compose 声明的镜像及资源限制，获取失败标 unavailable。正式跑分前另核实实际容器配额和镜像版本。批次目录含清单、失败清单、按运行号引用的 Markdown/CSV 表和 PNG。出图按清单验证计划、状态、原始文件与运行编号。零条有效运行时非零退出。图上圆点为单轮值，横线为中位数，n 为有效轮数，页脚列各轮原始样本数。图中内存用 MiB，表中保留字节。
 
-- HTTP 与 KV 使用相同的 Mulberry32 和逆累积分布，从正式起点重启序列。meta 的 SHA-256 为初始分布前 10000 个逻辑键逐个追加 LF 的参考摘要，E7 切换按实际发起时刻计算。E1 KV 由 Compose 在应用网络运行 T2 的 `bench.js`，保留完整操作序列摘要和 `operations.csv`。
+- HTTP 与 KV 使用相同的 Mulberry32 和逆累积分布，从正式起点重启序列。meta 的 SHA-256 为初始分布前 10000 个逻辑键逐个追加 LF 的参考摘要，E7 切换按实际发起时刻计算。E1 KV 由 Compose 在应用网络运行集群层的 `code/kv-opt/cluster/bench.js`，保留完整操作序列摘要和 `operations.csv`。
 - Locust 单进程按发起顺序交替访问 A/B，统一 Host，禁止跟随重定向。仅正式窗口内发起且状态 302、Location 完全相符的读计入成功 QPS 和 P99。P99 取排序第 ceil(0.99n) 项，错误率为失败数除以尝试数。Locust 控制台含预热，正式数据以 `requests.csv` 为准。扩展计划可设 `readPct`，同键写串行调用 T1 mutate，写入和重叠读单列在 `mixed.csv`。
 - 每秒保留 A/B 快照，节点只取一份。首尾累计计数作差，任一中间快照的 since 变化、采集缺段或至少 3 个样点主机或 Locust CPU 达到 95% 时标为 incomplete。三主读 QPS 按节点求时间均值后算总体标准差除以均值。E4 汇总 A/B 的首键成功副本读除以首键成功集群读，额外内存按结束时三主之和减同轮 A。
 - E4/E7 由 T1 开关正式记录并导出两端 events，E4 另需 sources。E7 开始前在容器查槽并保存 `slots.json`，同主时用 `--swap-addresses k005001 k009001` 换成已选定的异主短码，三轮保持一致。换热后最忙节点占比连续 3 秒不高于前 5 秒均值的 1.1 倍，取首秒为恢复时刻。未观察到的事件留空。

@@ -1,1 +1,1 @@
-"""T7 experiment tools."""
+"""KV benchmark and plotting scripts."""

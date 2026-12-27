@@ -54,7 +54,7 @@ def capture_resources():
 
 def metadata(plan, commit, resources):
     meta = dict(runId=plan["runId"], mode=plan["mode"], gitCommit=commit,
-                timestamp=datetime.now().astimezone().isoformat(), owner=os.getenv("KV_OPERATOR", "T7"),
+                timestamp=datetime.now().astimezone().isoformat(), owner=os.getenv("KV_OPERATOR", "T1"),
                 command=[sys.executable, *sys.argv], cpu=platform.processor(), cores=psutil.cpu_count(),
                 ramBytes=psutil.virtual_memory().total, platform=platform.platform(),
                 python=platform.python_version(), resources=resources,

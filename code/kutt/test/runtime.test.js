@@ -10,7 +10,7 @@ const keys = [{ key, version: 8 }];
 const config = { ...defaults.config, detector: "sliding", cache: "lru" };
 const env = { KV_EXPERIMENT_MODE: "1" };
 
-test("peer deployments without T2 bypass process-local cluster data after remote writes", async t => {
+test("peer deployments without real cluster adapter bypass process-local cluster data after remote writes", async t => {
   let row = entry;
   const runtime = createRuntime({
     config, env: { ...env, KV_INSTANCE_ID: "B", KV_PEER_URL: "http://app-a:3000" },

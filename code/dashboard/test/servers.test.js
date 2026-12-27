@@ -61,7 +61,7 @@ test("mock frames exercise heating, two copies, L1 and B timeout through proxy",
   await request(api + "mock-frame", "POST", { frame: -1 }, 400);
 });
 
-test("mock T7 endpoints provide 200, 400, 409 and dual configuration read-back", async t => {
+test("mock benchmark endpoints provide 200, 400, 409 and dual configuration read-back", async t => {
   const { api, mock } = await setup(t);
   const config = mock + "/a/api/kv-config";
   const initial = await request(config);
