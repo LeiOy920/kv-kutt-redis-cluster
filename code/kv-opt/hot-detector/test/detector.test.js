@@ -210,3 +210,35 @@ test("sliding 12 requests per second with a fake clock enters once and leaves on
   }
   assert.deepEqual(events, [[9, "enter"], [15, "exit"]]);
 });
+
+test("exact counters agree with a direct recount through repeated rotations and timer jitter", () => {
+  const fixed = make("fixed"), sliding = make("sliding");
+  const names = Array.from({ length: 32 }, (_, i) => buildLinkKey(i % 2, "t" + i));
+  const history = [];
+  for (let sec = 0; sec < 140; sec++) {
+    const now = sec * 1000;
+    // Sometimes traffic from the next second arrives before the timer.
+    const boundary = sec % 3 === 0 ? names[sec % names.length] : null;
+    if (boundary) {
+      fixed.observe(boundary, now);
+      sliding.observe(boundary, now);
+    }
+    for (const d of [sliding, fixed]) {
+      d.tick(now + 57);
+      if (!sec || (d === fixed && sec % 10)) continue;
+      const actual = new Map(d.getTopK(names.length).map(item => [item.key, item.count]));
+      for (const name of names) {
+        assert.equal(actual.get(name) ?? 0, history.filter(hit => hit === name).length,
+          "window ending at " + now + " for " + name);
+      }
+    }
+    if (sec >= 10) history.splice(0, 64);
+    if (boundary) history.push(boundary);
+    for (let i = boundary ? 1 : 0; i < 64; i++) {
+      const name = names[(i * i + 13 * sec + (sec % 5) * i) % names.length];
+      fixed.observe(name, now + 60 + i);
+      sliding.observe(name, now + 60 + i);
+      history.push(name);
+    }
+  }
+});
