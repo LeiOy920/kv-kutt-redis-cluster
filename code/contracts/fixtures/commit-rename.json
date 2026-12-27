@@ -1,0 +1,16 @@
+{
+  "eventId": "A-001",
+  "op": "rename",
+  "source": "A",
+  "committedAt": 1800000000000,
+  "keys": [
+    {
+      "key": "link:default:abc",
+      "version": 8
+    },
+    {
+      "key": "link:default:xyz",
+      "version": 1
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "ranges": [
+    { "start": 0, "end": 5460, "nodeId": "m1" },
+    { "start": 5461, "end": 10922, "nodeId": "m2" },
+    { "start": 10923, "end": 16383, "nodeId": "m3" }
+  ],
+  "samples": [
+    { "key": "copy:1:2:link:default:abc", "slot": 5352, "nodeId": "m1" },
+    { "key": "copy:1:0:link:default:abc", "slot": 9387, "nodeId": "m2" },
+    { "key": "link:default:abc", "slot": 15910, "nodeId": "m3" }
+  ]
+}

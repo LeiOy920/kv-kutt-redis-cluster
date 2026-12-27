@@ -1,0 +1,13 @@
+{
+  "key": "link:default:abc",
+  "version": 7,
+  "expiresAt": null,
+  "link": {
+    "id": 42,
+    "uuid": "sample-42",
+    "domain_id": null,
+    "address": "abc",
+    "target": "https://example.org/a",
+    "banned": false
+  }
+}

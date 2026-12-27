@@ -1,0 +1,9 @@
+{
+  "name": "@kv/contracts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "types": "types.d.ts",
+  "scripts": { "test": "node --test" }
+}

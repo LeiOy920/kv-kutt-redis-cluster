@@ -1,0 +1,34 @@
+{
+  "runId": "20270101-090000-E4-B-r1",
+  "experiment": "E4",
+  "group": "B",
+  "repeat": 1,
+  "mode": "local",
+  "seed": 42,
+  "datasetSize": 10000,
+  "users": 100,
+  "readPct": 100,
+  "traffic": "zipf",
+  "alpha": 1.2,
+  "warmupSec": 15,
+  "durationSec": 60,
+  "instances": [
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:3002"
+  ],
+  "config": {
+    "revision": 0,
+    "store": "cluster",
+    "detector": "off",
+    "replicas": "fixed",
+    "fixedKeys": [
+      "link:default:k000001"
+    ],
+    "fixedCount": 1,
+    "route": "roundRobin",
+    "cache": "off",
+    "capacity": 1000,
+    "invalidation": "hybrid",
+    "ttlMs": 3000
+  }
+}

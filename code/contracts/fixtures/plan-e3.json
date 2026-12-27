@@ -1,0 +1,34 @@
+{
+  "runId": "20270101-090000-E3-B-r1",
+  "experiment": "E3",
+  "group": "B",
+  "repeat": 1,
+  "mode": "local",
+  "seed": 42,
+  "datasetSize": 10000,
+  "users": 100,
+  "readPct": 100,
+  "traffic": "trace",
+  "alpha": 1.2,
+  "warmupSec": 0,
+  "durationSec": 120,
+  "instances": [
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:3002"
+  ],
+  "config": {
+    "revision": 0,
+    "store": "cluster",
+    "detector": "sliding",
+    "replicas": "off",
+    "fixedKeys": [],
+    "fixedCount": 0,
+    "route": "roundRobin",
+    "cache": "off",
+    "capacity": 1000,
+    "invalidation": "hybrid",
+    "ttlMs": 3000
+  },
+  "algorithm": "sliding",
+  "tracePath": "tests/fixtures/e3-trace.csv"
+}

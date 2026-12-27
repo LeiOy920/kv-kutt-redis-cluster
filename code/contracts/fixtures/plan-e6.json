@@ -1,0 +1,35 @@
+{
+  "runId": "20270101-090000-E6-B-r1",
+  "experiment": "E6",
+  "group": "B",
+  "repeat": 1,
+  "mode": "local",
+  "seed": 42,
+  "datasetSize": 10000,
+  "users": 100,
+  "readPct": 100,
+  "traffic": "zipf",
+  "alpha": 1.2,
+  "warmupSec": 0,
+  "durationSec": 10,
+  "instances": [
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:3002"
+  ],
+  "config": {
+    "revision": 0,
+    "store": "cluster",
+    "detector": "off",
+    "replicas": "off",
+    "fixedKeys": [],
+    "fixedCount": 0,
+    "route": "roundRobin",
+    "cache": "lru",
+    "capacity": 1000,
+    "invalidation": "pubsub",
+    "ttlMs": 3000
+  },
+  "loss": "drop",
+  "pollMs": 50,
+  "observationMs": 10000
+}

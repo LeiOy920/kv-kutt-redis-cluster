@@ -1,0 +1,10 @@
+{
+  "key": "link:default:abc",
+  "detector": "fixed",
+  "steps": [
+    { "at": 10000, "count": 120, "rate": 12, "level": 1, "event": "enter" },
+    { "at": 20000, "count": 300, "rate": 30, "level": 2, "event": "change" },
+    { "at": 30000, "count": 0, "rate": 0, "level": 2, "event": null },
+    { "at": 40000, "count": 0, "rate": 0, "level": 0, "event": "exit" }
+  ]
+}
