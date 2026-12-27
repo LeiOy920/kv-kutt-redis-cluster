@@ -163,6 +163,8 @@ services:
 
   cluster-init:
     image: redis:7.2-alpine
+    # The CLI needs no persistent data. Override the image's anonymous /data volume.
+    tmpfs: [/data]
     networks: [kv-net]
     mem_limit: ${MEM_LIMIT_INIT:-128m}
     cpus: ${CPUS_INIT:-0.25}
