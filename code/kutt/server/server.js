@@ -20,7 +20,7 @@ const utils = require("./utils");
 // run the cron jobs
 // the app might be running in cluster mode (multiple instances) so run the cron job only on one cluster (the first one)
 // NODE_APP_INSTANCE variable is added by pm2 automatically, if you're using something else to cluster your app, then make sure to set this variable
-if (env.NODE_APP_INSTANCE === 0) {
+if (require.main === module && env.NODE_APP_INSTANCE === 0) {
   require("./cron");
 }
 
@@ -38,8 +38,12 @@ if (env.TRUST_PROXY) {
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cookieParser());
+app.use(require("../../contracts").defaults.paths.invalidate, express.json({ limit: "4mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+const kvRuntime = require("./kv");
+kvRuntime.register(app);
 
 // use cookie sessions only when OIDC is enabled
 // because only OIDC is using it
@@ -87,6 +91,10 @@ app.get("*", renders.notFound);
 // handle errors coming from above routes
 app.use(helpers.error);
   
-app.listen(env.PORT, () => {
-  console.log(`> Ready on http://localhost:${env.PORT}`);
-});
+if (require.main === module) {
+  kvRuntime.start().then(() => app.listen(env.PORT, () => {
+    console.log(`> Ready on http://localhost:${env.PORT}`);
+  }));
+}
+
+module.exports = app;

@@ -1,12 +1,8 @@
 const bcrypt = require("bcryptjs");
 
 const utils = require("../utils");
-const redis = require("../redis");
+const { sql } = require("../kv");
 const knex = require("../knex");
-const env = require("../env");
-
-const CustomError = utils.CustomError;
-
 const selectable = [
   "links.id",
   "links.address",
@@ -177,24 +173,11 @@ async function getAdmin(match, params) {
 }
 
 async function find(match) {
-  if (match.address && match.domain_id !== undefined && env.REDIS_ENABLED) {
-    const key = redis.key.link(match.address, match.domain_id);
-    const cachedLink = await redis.client.get(key);
-    if (cachedLink) return JSON.parse(cachedLink);
-  }
-  
-  const link = await knex("links")
+  return knex("links")
     .select(...selectable)
     .where(normalizeMatch(match))
     .leftJoin("domains", "links.domain_id", "domains.id")
     .first();
-  
-  if (link && env.REDIS_ENABLED) {
-    const key = redis.key.link(link.address, link.domain_id);
-    redis.client.set(key, JSON.stringify(link), "EX", 60 * 15);
-  }
-  
-  return link;
 }
 
 async function create(params) {
@@ -205,60 +188,23 @@ async function create(params) {
     encryptedPassword = await bcrypt.hash(params.password, salt);
   }
   
-  let [link] = await knex(
-    "links"
-  ).insert(
-    {
-      password: encryptedPassword,
-      domain_id: params.domain_id || null,
-      user_id: params.user_id || null,
-      address: params.address,
-      description: params.description || null,
-      expire_in: params.expire_in || null,
-      target: params.target
-    },
-    "*"
-  );
-
-  // mysql doesn't return the whole link, but rather the id number only
-  // so we need to fetch the link ourselves
-  if (typeof link === "number") {
-    link = await knex("links").where("id", link).first();
-  }
-
-  return link;
-}
-
-async function remove(match) {
-  const link = await knex("links").where(match).first();
-  
-  if (!link) {
-    return { isRemoved: false, error: "Could not find the link.", link: null }
-  }
-
-  const deletedLink = await knex("links").where("id", link.id).delete();
-
-  if (env.REDIS_ENABLED) {
-    redis.remove.link(link);
-  }
-  
-  return { isRemoved: !!deletedLink, link };
-}
-
-async function batchRemove(match) {
-  const query = knex("links");
-  
-  Object.entries(match).forEach(([key, value]) => {
-    query.andWhere(key, ...(Array.isArray(value) ? value : [value]));
+  return sql.create({
+    password: encryptedPassword,
+    domain_id: params.domain_id || null,
+    user_id: params.user_id || null,
+    address: params.address,
+    description: params.description || null,
+    expire_in: params.expire_in || null,
+    target: params.target
   });
-  
-  const links = await query.clone();
-  
-  await query.delete();
-  
-  if (env.REDIS_ENABLED) {
-    links.forEach(redis.remove.link);
-  }
+}
+
+function remove(match) {
+  return sql.remove(match);
+}
+
+function batchRemove(match) {
+  return sql.remove(match, true);
 }
 
 async function update(match, update) {
@@ -266,29 +212,7 @@ async function update(match, update) {
     const salt = await bcrypt.genSalt(12);
     update.password = await bcrypt.hash(update.password, salt);
   }
-
-  // if the links' adddress or domain is changed,
-  // make sure to delete the original links from cache 
-  let links = []
-  if (env.REDIS_ENABLED && (update.address || update.domain_id)) {
-    links = await knex("links").select('*').where(match);
-  }
-  
-  await knex("links")
-    .where(match)
-    .update({ ...update, updated_at: utils.dateToUTC(new Date()) });
-
-  const updated_links = await knex("links")
-    .select(selectable)
-    .where(normalizeMatch(match))
-    .leftJoin("domains", "links.domain_id", "domains.id");
-    
-  if (env.REDIS_ENABLED) {
-    links.forEach(redis.remove.link);
-    updated_links.forEach(redis.remove.link);
-  }
-  
-  return updated_links;
+  return sql.update(match, { ...update, updated_at: utils.dateToUTC(new Date()) }, selectable);
 }
 
 function incrementVisit(match) {

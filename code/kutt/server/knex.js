@@ -21,6 +21,10 @@ const db = knex({
       max: env.DB_POOL_MAX
     }
   },
+  ...(env.DB_CLIENT === "sqlite3" && {
+    pool: { min: 1, max: 1, afterCreate: (connection, done) =>
+      connection.run("PRAGMA foreign_keys = ON", error => done(error, connection)) }
+  }),
   useNullAsDefault: true,
 });
 

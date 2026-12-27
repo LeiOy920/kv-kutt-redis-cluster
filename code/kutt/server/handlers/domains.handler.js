@@ -2,9 +2,8 @@ const { Handler } = require("express");
 
 const { CustomError, sanitize } = require("../utils");
 const query = require("../queries");
-const redis = require("../redis");
+const kv = require("../kv");
 const utils = require("../utils");
-const env = require("../env");
 
 async function add(req, res) {
   const { address, homepage } = req.body;
@@ -58,17 +57,10 @@ async function remove(req, res) {
     throw new CustomError("Could not delete the domain.", 400);
   }
   
-  const [updatedDomain] = await query.domain.update(
-    { id: domain.id },
-    { user_id: null }
-  );
+  const updatedDomain = await kv.changeParent("domains", domain.id, { user_id: null });
 
   if (!updatedDomain) {
     throw new CustomError("Could not delete the domain.", 500);
-  }
-
-  if (env.REDIS_ENABLED) {
-    redis.remove.domain(updatedDomain);
   }
 
   if (req.isHTML) {
@@ -94,11 +86,7 @@ async function removeAdmin(req, res) {
     throw new CustomError("Could not find the domain.", 400);
   }
 
-  if (links) {
-    await query.link.batchRemove({ domain_id: id });
-  }
-  
-  await query.domain.remove(domain);
+  await kv.changeParent("domains", domain.id, null, !!links);
 
   if (req.isHTML) {
     res.setHeader("HX-Reswap", "outerHTML");
@@ -173,24 +161,19 @@ async function ban(req, res) {
   const tasks = [];
 
   // 2. ban domain
-  tasks.push(query.domain.update({ id }, update));
+  tasks.push(kv.changeParent("domains", id, update, !!req.body.links));
   
   // 3. ban user
   if (req.body.user && domain.user_id) {
     tasks.push(query.user.update({ id: domain.user_id }, update));
   }
   
-  // 4. ban links
-  if (req.body.links) {
-    tasks.push(query.link.update({ domain_id: id }, update));
-  }
-  
-  // 5. wait for all tasks to finish
+  // 4. wait for all tasks to finish
   await Promise.all(tasks).catch((err) => {
     throw new CustomError("Couldn't ban entries.");
   });
 
-  // 6. send response
+  // 5. send response
   if (req.isHTML) {
     res.setHeader("HX-Reswap", "outerHTML");
     res.setHeader("HX-Trigger", "reloadMainTable");

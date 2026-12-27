@@ -9,6 +9,7 @@ const validators = require("./validators.handler");
 const map = require("../utils/map.json");
 const transporter = require("../mail");
 const query = require("../queries");
+const kvRuntime = require("../kv");
 const queue = require("../queues");
 const utils = require("../utils");
 const env = require("../env");
@@ -410,7 +411,8 @@ async function ban(req, res) {
   const tasks = [];
 
   // 2. ban link
-  tasks.push(query.link.update({ uuid: id }, update));
+  const match = req.body.userLinks && link.user_id ? { user_id: link.user_id } : { uuid: id };
+  tasks.push(query.link.update(match, update));
 
   const domain = utils.removeWww(URL.parse(link.target).hostname);
 
@@ -433,17 +435,12 @@ async function ban(req, res) {
     tasks.push(query.user.update({ id: link.user_id }, update));
   }
 
-  // 6. ban all of owner's links
-  if (req.body.userLinks && link.user_id) {
-    tasks.push(query.link.update({ user_id: link.user_id }, update));
-  }
-
-  // 7. wait for all tasks to finish
+  // 6. wait for all tasks to finish
   await Promise.all(tasks).catch((err) => {
     throw new CustomError("Couldn't ban entries.");
   });
 
-  // 8. send response
+  // 7. send response
   if (req.isHTML) {
     res.setHeader("HX-Reswap", "outerHTML");
     res.setHeader("HX-Trigger", "reloadMainTable");
@@ -472,9 +469,8 @@ async function redirect(req, res, next) {
 
   // 2. Get link
   const address = req.params.id.replace("+", "");
-  const link = await query.link.find({
-    address,
-    domain_id: domain ? domain.id : null
+  const link = await kvRuntime.resolve({
+    address, domainId: domain?.id ?? null, domain, preview: req.params.id.endsWith("+")
   });
 
   // 3. When no link, if has domain redirect to domain's homepage

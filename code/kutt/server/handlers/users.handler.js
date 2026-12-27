@@ -1,3 +1,4 @@
+const kv = require("../kv");
 const bcrypt = require("bcryptjs");
 
 const query = require("../queries");
@@ -123,25 +124,20 @@ async function ban(req, res) {
 
   const tasks = [];
 
-  // 2. ban user
-  tasks.push(query.user.update({ id }, update));
-  
-  // 3. ban user links
-  if (req.body.links) {
-    tasks.push(query.link.update({ user_id: id }, update));
-  }
-  
-  // 4. ban user domains
+  // 2. Ban the user and any selected links in one transaction.
+  tasks.push(kv.changeParent("users", id, update, !!req.body.links));
+
+  // 3. ban user domains
   if (req.body.domains) {
     tasks.push(query.domain.update({ user_id: id }, update));
   }
 
-  // 5. wait for all tasks to finish
+  // 4. wait for all tasks to finish
   await Promise.all(tasks).catch((err) => {
     throw new CustomError("Couldn't ban entries.");
   });
 
-  // 6. send response
+  // 5. send response
   if (req.isHTML) {
     res.setHeader("HX-Reswap", "outerHTML");
     res.setHeader("HX-Trigger", "reloadMainTable");

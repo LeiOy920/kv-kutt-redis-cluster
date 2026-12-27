@@ -5,6 +5,7 @@ const { ROLES } = require("../consts");
 const utils = require("../utils");
 const redis = require("../redis");
 const knex = require("../knex");
+const { changeParent } = require("../kv");
 const env = require("../env");
 
 async function find(match) {
@@ -96,13 +97,7 @@ async function update(match, update, methods) {
 }
 
 async function remove(user) {
-  const deletedUser = await knex("users").where("id", user.id).delete();
-  
-  if (env.REDIS_ENABLED) {
-    redis.remove.user(user);
-  }
-  
-  return !!deletedUser;
+  return !!await changeParent("users", user.id, null);
 }
 
 const selectable_admin = [
