@@ -42,12 +42,16 @@ async function sendSecond(side, rates, start) {
   return slots.length;
 }
 
+function nodesReady(panel) {
+  return panel.nodes?.length === 6 && panel.nodes.every(n => n.healthy);
+}
+
 function checkConfig(panel) {
   assert.ok(panel.mode === "real" && panel.synced && panel.instances.A.online && panel.instances.B.online);
   const { store, detector, replicas, cache } = panel.configs.A;
   assert.ok(store === "cluster" && ["fixed", "sliding", "cms"].includes(detector) &&
     replicas === "off" && cache === "off", "Select cluster + detector only on A/B");
-  assert.ok(panel.nodes?.length === 6 && panel.nodes.every(n => n.healthy), "Expected six healthy nodes");
+  assert.ok(nodesReady(panel), "Expected six healthy nodes");
   return detector;
 }
 
@@ -65,6 +69,9 @@ async function frame() {
 }
 
 async function check(out) {
+  // A configuration change restarts metric collection. Allow the first
+  // sample to arrive before measuring, then require every frame to be healthy.
+  for (let i = 0; i < 10 && !nodesReady(await get(dashboard)); i++) await wait(500);
   const first = await frame();
   const { detector } = first;
   const phase = detector === "fixed" ? 20 : 12;

@@ -51,8 +51,20 @@ function createSketch(size, { width, depth } = cms) {
 // in the controller's states map until their own change/exit has been emitted.
 function createCandidates(states, sketch, span) {
   const pool = new Set();
-  let floor = 0;
+  let floor = 0, closing;
   return {
+    nextBucket(beforeTick) {
+      floor = 0;
+      // A request may arrive before the timer. Keep the previous candidate
+      // names just until that tick, independent of admission in the new second.
+      closing = beforeTick ? new Map(Array.from(pool, s => [s.key, s])) : null;
+    },
+    pending(key) { return closing?.get(key); },
+    settle() {
+      if (!closing) return;
+      for (const [key, state] of closing) if (!states.has(key)) states.set(key, state);
+      closing = null;
+    },
     offer(state, epoch, oldest) {
       if (pool.has(state)) return true;
       if (pool.size === cms.candidates) {
@@ -75,7 +87,6 @@ function createCandidates(states, sketch, span) {
       pool.add(state);
       return true;
     },
-    resetFloor() { floor = 0; },
     has(state) { return pool.has(state); },
     remove(state) { pool.delete(state); }
   };

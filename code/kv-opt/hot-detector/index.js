@@ -49,22 +49,22 @@ function createDetector({ config = defaults.config, deps = {} } = {}) {
     return Math.floor(now / interval);
   }
 
-  function advance(next) {
+  function advance(next, beforeTick = false) {
     if (next <= epoch) return;
     // Retire each slot at most once even across a very large clock jump.
     if (epoch >= 0) {
       for (let i = Math.max(epoch + 1, next - span); i <= next; i++) counters.expire(i % size);
     }
     epoch = next;
-    candidates?.resetFloor();
+    candidates?.nextBucket(beforeTick);
   }
 
   function observe(key, now = clock.now()) {
     const next = bucketAt(now);
     if (!counters || next < epoch) return detection(states.get(key) ?? { key, count: 0, level: 0 });
-    advance(next);
+    advance(next, true);
     const known = states.get(key);
-    const state = known ?? {
+    const state = known ?? candidates?.pending(key) ?? {
       key, level: 0, low: 0, medium: 0, total: 0, last: -1, previous: -1
     };
     if (state.last !== epoch) {
@@ -85,6 +85,7 @@ function createDetector({ config = defaults.config, deps = {} } = {}) {
     if (!counters || next <= 0 || next <= lastTick || next < epoch) return [];
     advance(next);
     lastTick = next;
+    candidates?.settle();
     const changes = [];
     for (const state of states.values()) {
       // A collision alone must not keep a silent CMS candidate alive.

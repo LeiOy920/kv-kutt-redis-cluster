@@ -165,6 +165,39 @@ test("CMS really shares counters on full collisions and subtracts only expired c
   assert.equal(sketch.read(b, 2), 1);
 });
 
+test("CMS sums a row across time before taking the minimum, even if the clean row changes", () => {
+  const sketch = createSketch(3, { width: 2, depth: 2 });
+  const offsets = positions(key, 2, 2);
+  const query = { key, offsets };
+  // The first bucket shares only row 0. The next one shares only row 1.
+  sketch.add({ offsets: [offsets[0], offsets[1] ^ 1] }, 0);
+  sketch.add({ offsets: [offsets[0] ^ 1, offsets[1]] }, 1);
+  assert.equal(sketch.read(query, 0), 0);
+  assert.equal(sketch.read(query, 1), 0);
+  assert.equal(sketch.read(query, 2), 1);
+  sketch.expire(0);
+  assert.equal(sketch.read(query, 2), 0);
+});
+
+test("CMS admission in a new second does not erase the previous second's pending decisions", () => {
+  const d = make("cms");
+  const names = Array.from({ length: defaults.detector.cms.candidates }, (_, i) => "k" + i);
+  for (const name of names) hits(d, 100, 9500, name);
+  hits(d, 101, 10000, "next");
+  assert.equal(d.getTopK(1000).length, names.length);
+  assert.deepEqual(d.snapshot(), []);
+  const changes = d.tick(10050);
+  assert.deepEqual(new Set(changes.map(item => item.key)), new Set(names));
+  assert.ok(changes.every(item => item.level === 1 && item.event === "enter"));
+  assert.deepEqual(d.tick(10099), []);
+  assert.deepEqual(d.tick(11000).map(item => item.key), ["next"]);
+  assert.equal(d.snapshot().length, names.length + 1);
+  d.tick(20000);
+  assert.equal(d.tick(21000).length, names.length);
+  assert.equal(d.tick(22000)[0].key, "next");
+  assert.deepEqual(d.snapshot(), []);
+});
+
 test("CMS caps candidates and admits a late hot key in a long tail", () => {
   const d = make("cms");
   hits(d, 110, 1);
