@@ -11,13 +11,17 @@
   "ports": { "A": 3001, "B": 3002, "dashboard": 3100, "mock": 3101 },
   "auth": {
     "experimentEnv": "KV_EXPERIMENT_MODE",
+    "eventIdHeader": "X-KV-Event-Id",
     "internalHeader": "X-KV-Internal-Token", "internalEnv": "KV_INTERNAL_TOKEN",
     "adminHeader": "X-KV-Admin-Token", "adminEnv": "KV_ADMIN_TOKEN"
   },
   "paths": {
     "metrics": "/api/kv-metrics", "config": "/api/kv-config",
     "hot": "/internal/kv/hot", "routes": "/internal/kv/routes",
-    "invalidate": "/internal/kv/invalidate"
+    "invalidate": "/internal/kv/invalidate",
+    "reset": "/internal/kv/reset",
+    "dropNext": "/internal/kv/test/drop-next",
+    "run": "/internal/kv/run"
   },
   "cluster": { "versionGuardMs": 120000, "maxTtlMs": 60000, "refillDeadlineMs": 5000 },
   "controller": { "leader": "A", "tickMs": 1000, "maxAgeMs": 3000 },

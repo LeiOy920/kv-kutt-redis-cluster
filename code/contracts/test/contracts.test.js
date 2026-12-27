@@ -21,9 +21,13 @@ test("all nine JSON fixtures parse and config matches protocol defaults", () => 
   assert.deepEqual(defaults.ports, { A: 3001, B: 3002, dashboard: 3100, mock: 3101 });
   assert.deepEqual(defaults.auth, {
     experimentEnv: "KV_EXPERIMENT_MODE",
+    eventIdHeader: "X-KV-Event-Id",
     internalHeader: "X-KV-Internal-Token", internalEnv: "KV_INTERNAL_TOKEN",
     adminHeader: "X-KV-Admin-Token", adminEnv: "KV_ADMIN_TOKEN"
   });
+  assert.equal(defaults.paths.reset, "/internal/kv/reset");
+  assert.equal(defaults.paths.dropNext, "/internal/kv/test/drop-next");
+  assert.equal(defaults.paths.run, "/internal/kv/run");
 });
 
 test("metrics schema, counters, route shape and redaction", () => {

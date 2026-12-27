@@ -219,8 +219,13 @@ export const defaults: {
   copyPrefix: "copy:";
   channel: "kv:invalidate:v1";
   ports: Record<InstanceId | "dashboard" | "mock", number>;
-  auth: { experimentEnv: string; internalHeader: string; internalEnv: string; adminHeader: string; adminEnv: string };
-  paths: Record<"metrics" | "config" | "hot" | "routes" | "invalidate", string>;
+  auth: {
+    experimentEnv: string;
+    /** Optional preallocated ID on experiment management requests. */
+    eventIdHeader: "X-KV-Event-Id";
+    internalHeader: string; internalEnv: string; adminHeader: string; adminEnv: string;
+  };
+  paths: Record<"metrics" | "config" | "hot" | "routes" | "invalidate" | "reset" | "dropNext" | "run", string>;
   cluster: { versionGuardMs: number; maxTtlMs: number; refillDeadlineMs: number };
   controller: { leader: "A"; tickMs: number; maxAgeMs: number };
   detector: {
