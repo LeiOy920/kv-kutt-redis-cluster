@@ -44,6 +44,13 @@ function numberField(section, pattern) {
   return Number.isSafeInteger(n) ? n : null;
 }
 
+function hmgetCalls(stats) {
+  if (!/^# Commandstats\b/m.test(stats)) return null;
+  // Redis omits commands that have never run, including HMGET on idle replicas.
+  if (!/^cmdstat_hmget:/m.test(stats)) return 0;
+  return numberField(stats, /^cmdstat_hmget:calls=(\d+)(?:,|$)/m);
+}
+
 function createSampler(clock) {
   const previous = new Map();
 
@@ -57,7 +64,7 @@ function createSampler(clock) {
       if (!client) { previous.delete(nodeId); return row; }
       const [stats, memory] = await Promise.all([client.info("commandstats"), client.info("memory")]);
       const at = clock.now();
-      const calls = numberField(stats, /^cmdstat_hmget:calls=(\d+)(?:,|$)/m);
+      const calls = hmgetCalls(stats);
       const last = previous.get(nodeId);
       if (calls !== null && last?.client === client && last.calls !== null &&
           calls >= last.calls && at > last.at) {
