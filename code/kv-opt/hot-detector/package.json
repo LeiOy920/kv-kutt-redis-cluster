@@ -1,0 +1,11 @@
+{
+  "name": "@kv/hot-detector",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test",
+    "e3": "node e3.js"
+  }
+}
