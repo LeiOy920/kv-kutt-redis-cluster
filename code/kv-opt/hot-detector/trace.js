@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { defaults, buildLinkKey } = require("../../contracts/validation");
 
 const { durationSec, requestsPerSec, hotRequestsPerSec, backgroundKeys, hotIntervalsSec } =
@@ -32,6 +32,27 @@ function generateTrace(seed) {
   return rows.join("\n") + "\n";
 }
 
+function publishTrace(file, csv) {
+  // A hard link makes the closed file visible without replacing another
+  // writer's version. Every caller reads and validates the winner below.
+  const temp = file + "." + randomUUID() + ".tmp";
+  const fd = fs.openSync(temp, "wx");
+  try {
+    try {
+      fs.writeFileSync(fd, csv);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.linkSync(temp, file);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  } finally {
+    fs.unlinkSync(temp);
+  }
+}
+
 function loadTrace({ seed, tracePath }, out) {
   const expected = generateTrace(seed);
   const file = path.resolve(out, "trace.csv");
@@ -39,16 +60,16 @@ function loadTrace({ seed, tracePath }, out) {
   // run.py assigns a separate output path to each process. Reuse a validated
   // seed file across its groups and keep every run independently replayable.
   const results = path.resolve(__dirname, "../../../results");
-  let source = file;
-  if (fs.existsSync(input)) source = input;
-  else if (path.dirname(path.dirname(file)) === results && input === file) {
+  // External fixtures are read-only. A missing fixture falls back to the run.
+  let source = fs.existsSync(input) ? input : null;
+  if (!source && input === file && path.dirname(path.dirname(file)) === results) {
     const cache = path.join(results, ".e3-traces");
     fs.mkdirSync(cache, { recursive: true });
     source = path.join(cache, "v1-" + seed + ".csv");
+    if (!fs.existsSync(source)) publishTrace(source, expected);
   }
-  // A missing external fixture never causes a write into another team's tree.
-  if (!fs.existsSync(source)) fs.writeFileSync(source, expected, { flag: "wx" });
-  const csv = fs.readFileSync(source, "utf8");
+  if (!source && fs.existsSync(file)) source = file;
+  const csv = source ? fs.readFileSync(source, "utf8") : expected;
   if (csv !== expected) throw Error("Trace differs from the E3 schedule or seed");
   if (source !== file) fs.writeFileSync(file, csv, { flag: "wx" });
   return {
