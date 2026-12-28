@@ -11,14 +11,15 @@ const key = defaults.experiment.e4.fixedKeys[0];
 const address = key.split(":")[2];
 const fixture = require("../../../contracts/fixtures/entry.json");
 
-async function pair(t, adaptive = false, withL1 = false) {
+async function pair(t, { detector = "off", withL1 = false } = {}) {
   const clock = createFakeClock(10000);
   const cluster = createCluster({ deps: { clock } });
   const bus = createFakeBus();
-  const detectorFactory = adaptive && process.env.T3_DETECTOR_PATH
-    ? require(process.env.T3_DETECTOR_PATH).createDetector : createDetector;
+  const adaptive = detector !== "off";
+  const detectorFactory = adaptive
+    ? require(process.env.T3_DETECTOR_PATH || "../../hot-detector").createDetector : createDetector;
   const config = { ...defaults.config, replicas: adaptive ? "adaptive" : "fixed",
-    detector: adaptive ? "sliding" : "off", fixedKeys: [key], fixedCount: 2, cache: withL1 ? "lru" : "off" };
+    detector, fixedKeys: adaptive ? [] : [key], fixedCount: adaptive ? 0 : 2, cache: withL1 ? "lru" : "off" };
   const events = [], instances = {};
   for (const id of ["A", "B"]) {
     const options = { config, deps: { clock, cluster, bus } };
@@ -108,8 +109,63 @@ test("Kutt falls back once after copy failure, then a delete clears both routes 
   assert.deepEqual(B.controller.snapshot().items, []);
 });
 
+for (const detector of ["fixed", "sliding", "cms"]) {
+  test(`T2 ${detector}: adaptive routes follow the hotter instance and retire after silence`, async t => {
+    const { A, B, clock, cluster, seed, events } = await pair(t, { detector });
+    const cold = "k000002";
+    await seed(cold);
+    const physical = new Set();
+    let copyHits = 0;
+    async function visit(side, code, count) {
+      for (let n = 0; n < count; n++) {
+        const sample = side.metrics.begin(clock.now());
+        const link = await resolve(side, { address: code }, sample);
+        assert.equal(link.address, code);
+        assert.equal(sample.sql + sample.fallback, 0);
+        if (code === cold) assert.equal(sample.copy, 0);
+        else copyHits += sample.copy;
+      }
+    }
+    for (let second = 1; second <= 41; second++) {
+      if (second <= 20) {
+        if (second <= 10) await visit(A, address, 10);
+        else await visit(B, address, 30);
+        // 6 + 6 exceeds the threshold, but neither instance sees a hot key.
+        for (const side of [A, B]) await visit(side, cold, 6);
+      }
+      clock.advance(1000);
+      // B publishes its heat and fetches the route A published one tick earlier.
+      const previous = A.controller.snapshot().items;
+      await B.controller.tick();
+      assert.deepEqual(B.controller.snapshot().items, previous);
+      await A.controller.tick();
+      const items = A.controller.snapshot().items;
+      assert.ok(items.every(item => item.key === key));
+      const copies = items[0]?.copies ?? [];
+      if (second === 10) assert.equal(copies.length, 1);
+      if (second === 20) {
+        assert.ok(copyHits > 0, "B should serve some requests from A's replica");
+        assert.equal(copies.length, 2);
+        assert.deepEqual(copies.map(c => c.nodeId).sort(), ["m1", "m2"]);
+        for (const copy of copies) physical.add(copy.key);
+      }
+      if (second === 21) {
+        const picks = Array.from({ length: 3 }, () => B.router.routeRead(key, "roundRobin")[0]);
+        assert.deepEqual(new Set(picks), new Set([key, ...physical]));
+      }
+      // Only sliding and CMS have settled two windows below 24/s by now.
+      if (second === 24) assert.equal(copies.length, detector === "fixed" ? 2 : 1);
+    }
+    for (const side of [A, B]) assert.deepEqual(side.controller.snapshot().items, []);
+    for (const copy of physical) assert.equal(await cluster.read(copy), null);
+    assert.equal(events.filter(e => e.action === "create").length, 2);
+    assert.equal(events.filter(e => e.action === "remove").length, 2);
+    assert.ok(!events.some(e => e.action === "fail"));
+  });
+}
+
 test("E7 synthetic heat moves at 20s and 40s; Kutt controllers retire each previous route", async t => {
-  const { A, B, clock, events, seed } = await pair(t, true);
+  const { A, B, clock, events, seed } = await pair(t, { detector: "sliding" });
   const keys = [key, ...defaults.experiment.e7.addresses.map(code => "link:default:" + code)];
   for (let sec = 0; sec < 60; sec++) {
     const hot = keys[Math.floor(sec / 20)];
@@ -135,7 +191,7 @@ test("E7 synthetic heat moves at 20s and 40s; Kutt controllers retire each previ
 });
 
 test("B alone can promote a key; an unavailable peer freezes A's decisions until fresh snapshots arrive", async t => {
-  const { A, B, clock, cluster } = await pair(t, true);
+  const { A, B, clock, cluster } = await pair(t, { detector: "sliding" });
   for (let n = 0; n < 300; n++) B.detector.observe(key, clock.now());
   clock.advance(1000);
   await B.controller.tick();
@@ -154,7 +210,7 @@ test("B alone can promote a key; an unavailable peer freezes A's decisions until
 });
 
 test("L1 contract: hit skips Redis; a write on B invalidates A's local value and both copies", async t => {
-  const { A, B, clock, cluster } = await pair(t, false, true);
+  const { A, B, clock, cluster } = await pair(t, { withL1: true });
   await A.controller.tick();
   await B.controller.tick();
   const stale = await cluster.read(key);
