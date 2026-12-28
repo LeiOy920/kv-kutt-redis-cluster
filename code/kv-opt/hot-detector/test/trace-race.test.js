@@ -90,4 +90,22 @@ if (!isMainThread) {
     assert.ok(!fs.existsSync(file));
     assert.deepEqual(fs.readdirSync(out), []);
   });
+
+  test("an interrupted write is never published and the same seed can be retried", t => {
+    const { seed, file, output } = batch(t);
+    const out = output();
+    const write = t.mock.method(fs, "writeFileSync", (fd, csv) => {
+      fs.writeSync(fd, csv.slice(0, 100));
+      assert.ok(!fs.existsSync(file));
+      throw Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+    });
+    assert.throws(() => load(seed, out), { code: "ENOSPC" });
+    write.mock.restore();
+    assert.deepEqual(fs.readdirSync(out), []);
+    assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => name.startsWith(path.basename(file))), []);
+    const { digest } = load(seed, out);
+    const expected = generateTrace(seed);
+    assert.equal(fs.readFileSync(file, "utf8"), expected);
+    assert.equal(digest, createHash("sha256").update(expected).digest("hex"));
+  });
 }
