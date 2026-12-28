@@ -96,8 +96,7 @@ function createRouting({ clock, random, config }) {
     const isCopy = physical.startsWith(defaults.copyPrefix);
     const primary = isCopy ? physical.replace(/^copy:[12]:\d+:/, "") : physical;
     const route = routes.get(primary);
-    // Ignore cold primary reads, but keep failures from withdrawn copies.
-    if (!route && !isCopy) return;
+    // Feedback may arrive between withdrawal and restoration, even for the primary.
     if (!ok) {
       coolDown(physical);
       route?.tried.delete(physical);

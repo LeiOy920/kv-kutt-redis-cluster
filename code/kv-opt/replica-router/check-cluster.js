@@ -64,6 +64,56 @@ async function checkCluster(cluster, clock = Date) {
   }
 }
 
+// Exercise Kutt's actual B.afterCommit -> A.withdraw path. Only the peer
+// transport and the deleted SQL row are local stand-ins.
+async function checkRestart(cluster, reset) {
+  const { createRuntime } = require("../../kutt/server/kv/runtime");
+  const address = reset ? "k005001" : "k009001";
+  const key = "link:default:" + address;
+  const fixture = require("../../contracts/fixtures/entry.json");
+  const entry = { ...fixture, key, link: { ...fixture.link, address } };
+  const config = { ...defaults.config, replicas: "fixed", fixedKeys: [key], fixedCount: 2 };
+  const create = id => createRuntime({
+    env: { KV_INSTANCE_ID: id }, config,
+    deps: {
+      cluster, factories: { createRouter },
+      peer: async (op, event) => op === "routes" ? a.routes() : a.withdraw(event),
+      readLinkWithVersion: async () => ({ link: null, version: 8 })
+    }
+  });
+  let a = create("A");
+  const b = create("B");
+  try {
+    assert.ok(await cluster.writeIfFresh(key, entry, 60000));
+    await a.tick();
+    await b.tick();
+    const snapshot = b.routes();
+    const { copies } = snapshot.items[0];
+    assert.equal(copies.length, 2);
+    assert.equal((await b.resolve({ address })).target, entry.link.target);
+    if (reset) {
+      await a.reset();
+    } else {
+      await a.close();
+      a = create("A");
+    }
+    await b.afterCommit("delete", [{ key, version: 8 }]);
+    assert.deepEqual(b.pending(), []);
+    assert.equal(await cluster.read(key), null);
+    for (const copy of copies) {
+      assert.equal(await cluster.read(copy.key), null);
+      assert.equal(await cluster.writeIfFresh(copy.key, entry, 1000), false);
+      assert.equal(await b.resolve({ address }), null);
+    }
+    assert.deepEqual(b.routes(), snapshot);
+    assert.equal(b.getSnapshot().totals.sql, 2);
+    assert.equal(b.getSnapshot().totals.fallback, 2);
+    return { key, staleSnapshot: true, rejectedOldWrites: copies.length };
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+  }
+}
+
 async function main() {
   if (process.env.KV_EXPERIMENT_MODE !== "1" || !process.env.KV_CLUSTER_NODES) {
     throw Error("Run inside the Compose experiment app-a container");
@@ -72,7 +122,9 @@ async function main() {
   const bench = { runId: "t3-" + randomUUID(), ttlMs: 60000 };
   const cluster = createCluster({ deps: { bench } });
   try {
-    console.log(JSON.stringify({ runId: bench.runId, ...await checkCluster(cluster) }, null, 2));
+    console.log(JSON.stringify({ runId: bench.runId, ...await checkCluster(cluster),
+      restart: await checkRestart(cluster, false), reset: await checkRestart(cluster, true)
+    }, null, 2));
   } finally {
     await cluster.close();
   }

@@ -135,3 +135,25 @@ test("snapshots are isolated and atomic, including malformed cross-link copies a
   router.setRoutes([]);
   assert.deepEqual(router.routeRead(key), [key]);
 });
+
+test("a primary failure after withdrawal survives restoration and a late success", () => {
+  const clock = createFakeClock();
+  const router = createRouter({ deps: { clock, random: () => 0 } });
+  router.setRoutes([item(key)]);
+  const [first] = router.routeRead(key, "random");
+  const [second] = router.routeRead(key, "random");
+  assert.equal(first, key);
+  router.setRoutes([]);
+  clock.advance(100);
+  router.recordRead(first, 100, false);
+  assert.deepEqual(router.routeRead(key), [key]);
+  clock.advance(500);
+  router.setRoutes([item(key)]);
+  router.recordRead(second, 600, true);
+  clock.advance(defaults.router.cooldownMs - 501);
+  for (const strategy of ["random", "roundRobin", "latency"]) {
+    assert.notEqual(router.routeRead(key, strategy)[0], key);
+  }
+  clock.advance(1);
+  assert.deepEqual(router.routeRead(key, "random"), [key]);
+});

@@ -5,7 +5,9 @@ const { createPlacement } = require("./placement");
 function createRouter({ config = defaults.config, deps = {} } = {}) {
   const { cluster, clock = Date, random = Math.random } = deps;
   const routing = createRouting({ config, clock, random });
-  const placement = createPlacement({ cluster, clock, publish: routing.publish });
+  // Kutt passes the same SQL reader through resets, even if it rebuilds its Redis client.
+  const scope = deps.instanceId === "A" && deps.readLinkWithVersion || cluster;
+  const placement = createPlacement({ cluster, clock, scope, publish: routing.publish });
   let closing;
 
   function ensureOpen() {

@@ -238,3 +238,28 @@ test("L1 contract: hit skips Redis; a write on B invalidates A's local value and
     assert.deepEqual([sample.l1Misses, sample.original], [1, 1]);
   }
 });
+
+test("a restarted leader handles B's delete while B still routes to both old copies", async t => {
+  const { A, B, cluster, clock } = await pair(t);
+  await A.controller.tick();
+  await B.controller.tick();
+  const stale = B.controller.snapshot().items;
+  assert.equal(stale[0].copies.length, 2);
+  const v7 = await cluster.read(key);
+  await A.router.close();
+  const router = createRouter({ deps: { cluster, clock } });
+  t.after(() => router.close());
+  const leader = createController({ ...A, router }, { instanceId: "A" });
+  await cluster.invalidate(key, 8);
+  await leader.withdraw({ key, version: 8 });
+  assert.deepEqual(B.controller.snapshot().items, stale);
+  for (let i = 0; i < 3; i++) {
+    const sample = B.metrics.begin(clock.now());
+    assert.equal(await resolve(B, { address }, sample), null);
+    assert.equal(sample.sql, 1);
+  }
+  for (const copy of stale[0].copies) {
+    assert.equal(await cluster.read(copy.key), null);
+    assert.equal(await cluster.writeIfFresh(copy.key, v7, 1000), false);
+  }
+});

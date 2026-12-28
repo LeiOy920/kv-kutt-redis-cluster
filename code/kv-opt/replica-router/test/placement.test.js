@@ -439,3 +439,138 @@ test("reject malformed input without removing active routes", async t => {
   await assert.rejects(router.invalidateReplicas(key, -1), { code: "INVALID" });
   assert.equal(router.routeRead(key, "random").length, 2);
 });
+
+for (const address of ["k009001", "k005001", "k000001"]) {
+  for (const failedIndex of [0, 1]) {
+    test(`${address}: preserve the other master when copy ${failedIndex + 1} is unreachable`, async t => {
+      const { cluster, router } = await setup(t);
+      const id = buildLinkKey(null, address);
+      await cluster.writeIfFresh(id, { ...entry, key: id, link: { ...entry.link, address } }, 10000);
+      const { copies } = await router.reconcile(id, 2);
+      const bad = copies[failedIndex], good = copies[1 - failedIndex];
+      const attempts = [];
+      const { read, writeIfFresh } = cluster;
+      const guard = fn => async (k, ...rest) => {
+        if ((await cluster.getSlotOwner(k)).nodeId === bad.nodeId) {
+          attempts.push(k);
+          throw Object.assign(Error("offline"), { code: "UNAVAILABLE" });
+        }
+        return fn(k, ...rest);
+      };
+      cluster.read = guard(read);
+      cluster.writeIfFresh = guard(writeIfFresh);
+      assert.deepEqual((await router.reconcile(id, 2)).copies, [good]);
+      assert.deepEqual(attempts, [bad.key]);
+      assert.equal((await read(good.key)).version, entry.version);
+      assert.deepEqual((await router.reconcile(id, 1)).copies, [good]);
+      cluster.read = read;
+      cluster.writeIfFresh = writeIfFresh;
+      const restored = await router.reconcile(id, 2);
+      assert.equal(restored.level, 2);
+      assert.ok(restored.copies.some(c => c.key === good.key));
+    });
+  }
+}
+
+test("configuration reset fences retired addresses against delayed writes", async t => {
+  const { cluster, router, clock } = await setup(t);
+  const { copies } = await router.reconcile(key, 2);
+  await router.reconcile(key, 0);
+  await router.close();
+  const reset = createRouter({ deps: { cluster, clock } });
+  t.after(() => reset.close());
+  await cluster.invalidate(key, 8);
+  assert.deepEqual(await reset.invalidateReplicas(key, 8), { removed: 0, failedKeys: [] });
+  for (const copy of copies) assert.equal(await cluster.writeIfFresh(copy.key, entry, 1000), false);
+});
+
+test("restart recovers historical salts despite a partial rebuild and retries just the failed address", async t => {
+  const { cluster, router, clock } = await setup(t);
+  const historic = "copy:2:63:" + key;
+  await cluster.writeIfFresh(historic, entry, 10000);
+  await router.reconcile(key, 1);
+  clock.advance(defaults.cluster.refillDeadlineMs + 1);
+  const invalidate = cluster.invalidate;
+  const attempts = [];
+  cluster.invalidate = async (physical, floor) => {
+    attempts.push(physical);
+    if (physical === historic) throw Object.assign(Error("offline"), { code: "TIMEOUT" });
+    return invalidate(physical, floor);
+  };
+  assert.deepEqual(await router.invalidateReplicas(key, 9), { removed: 1, failedKeys: [historic] });
+  assert.equal(attempts.length, 2);
+  const retry = t.mock.method(cluster, "invalidate", invalidate);
+  assert.deepEqual(await router.invalidateReplicas(key, 8), { removed: 1, failedKeys: [] });
+  assert.deepEqual(retry.mock.calls.map(c => c.arguments), [[historic, 9]]);
+  assert.equal(await cluster.writeIfFresh(historic, { ...entry, version: 8 }, 1000), false);
+});
+
+test("recovery preserves newer data and stops probing once previous writes must have expired", async t => {
+  const { cluster, router, clock } = await setup(t);
+  const physical = "copy:1:63:" + key;
+  await cluster.writeIfFresh(physical, entry, 10000);
+  await router.invalidateReplicas(key, 6);
+  assert.deepEqual(await cluster.read(physical), entry);
+  assert.deepEqual(await router.invalidateReplicas(key, 8), { removed: 1, failedKeys: [] });
+  assert.equal(await cluster.read(physical), null);
+  clock.advance(defaults.cluster.refillDeadlineMs + defaults.cluster.maxTtlMs + 1);
+  const probe = t.mock.method(cluster, "remainingTtlMs");
+  const invalidate = t.mock.method(cluster, "invalidate");
+  await router.invalidateReplicas(key, 9);
+  assert.equal(probe.mock.callCount(), 0);
+  assert.equal(invalidate.mock.callCount(), 0);
+});
+
+test("a failed initial copy write excludes its master from the second salt search", async t => {
+  const { cluster, router } = await setup(t);
+  const id = buildLinkKey(null, "k009001");
+  await cluster.writeIfFresh(id, { ...entry, key: id, link: { ...entry.link, address: "k009001" } }, 10000);
+  const write = cluster.writeIfFresh;
+  const attempts = [];
+  cluster.writeIfFresh = async (physical, ...args) => {
+    const { nodeId } = await cluster.getSlotOwner(physical);
+    attempts.push(nodeId);
+    if (nodeId === "m1") throw Object.assign(Error("offline"), { code: "TIMEOUT" });
+    return write(physical, ...args);
+  };
+  const route = await router.reconcile(id, 2);
+  assert.deepEqual(attempts, ["m1", "m3"]);
+  assert.deepEqual(route.copies.map(c => c.nodeId), ["m3"]);
+});
+
+test("an unavailable recovery probe cannot report successful deletion", async t => {
+  const { cluster, router, clock } = await setup(t);
+  const physical = "copy:1:17:" + key;
+  await cluster.writeIfFresh(physical, entry, 10000);
+  clock.advance(defaults.cluster.refillDeadlineMs + 1);
+  const ttl = cluster.remainingTtlMs;
+  cluster.remainingTtlMs = async k => {
+    if (k === physical) throw Object.assign(Error("offline"), { code: "UNAVAILABLE" });
+    return ttl(k);
+  };
+  assert.deepEqual(await router.invalidateReplicas(key, 8), { removed: 0, failedKeys: [physical] });
+  const probe = t.mock.method(cluster, "remainingTtlMs", ttl);
+  assert.deepEqual(await router.invalidateReplicas(key, 8), { removed: 1, failedKeys: [] });
+  assert.deepEqual(probe.mock.calls.map(c => c.arguments), [[physical]]);
+  assert.equal(await cluster.read(physical), null);
+});
+
+test("cleanup after a master timeout is deferred and cannot remove the restored copy", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { cluster, router, clock } = await setup(t);
+  const { copies } = await router.reconcile(key, 2);
+  const read = cluster.read;
+  const discard = t.mock.method(cluster, "discardCopy");
+  cluster.read = async k => {
+    if (k === copies[0].key) throw Object.assign(Error("offline"), { code: "TIMEOUT" });
+    return read(k);
+  };
+  await router.reconcile(key, 2);
+  assert.equal(discard.mock.callCount(), 0);
+  await advance(t, clock, 250);
+  assert.deepEqual(discard.mock.calls.map(c => c.arguments), [[copies[0].key, 7]]);
+  cluster.read = read;
+  assert.deepEqual((await router.reconcile(key, 2)).copies, copies);
+  await advance(t, clock, 2000);
+  assert.deepEqual(await read(copies[0].key), entry);
+});
