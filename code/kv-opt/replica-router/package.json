@@ -1,0 +1,11 @@
+{
+  "name": "@kv/replica-router",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test",
+    "check:cluster": "node check-cluster.js"
+  }
+}
