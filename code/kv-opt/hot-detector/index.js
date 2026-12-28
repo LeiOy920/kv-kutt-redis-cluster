@@ -4,7 +4,8 @@ const { createSliding } = require("./sliding");
 const { createSketch, createCandidates } = require("./cms");
 const { windowMs, bucketMs, topK, promote, demote, consecutive } = defaults.detector;
 
-function detection({ key, count, level }, event = null) {
+function detection(state, event = null, count = state.count) {
+  const { key, level } = state;
   return { key, count, rate: count * 1000 / windowMs, level, isHot: level > 0, event };
 }
 
@@ -65,7 +66,7 @@ function createDetector({ config = defaults.config, deps = {} } = {}) {
     advance(next, true);
     const known = states.get(key);
     const state = known ?? candidates?.pending(key) ?? {
-      key, level: 0, low: 0, medium: 0, total: 0, last: -1, previous: -1
+      key, count: 0, level: 0, low: 0, medium: 0, total: 0, last: -1, previous: -1
     };
     if (state.last !== epoch) {
       state.previous = state.last;
@@ -73,11 +74,14 @@ function createDetector({ config = defaults.config, deps = {} } = {}) {
     }
     const oldest = (epoch + 1) % size;
     counters.add(state, epoch % size);
-    state.count = counters.read(state, oldest);
+    const count = counters.read(state, oldest);
+    // For fixed windows only tick publishes counts to the ranking and snapshot.
+    // The caller of observe still gets the live count and last confirmed level.
+    if (mode !== "fixed") state.count = count;
     if (candidates) {
       if (candidates.offer(state, epoch, oldest) && !known) states.set(key, state);
     } else if (!known) states.set(key, state);
-    return detection(state);
+    return detection(state, null, count);
   }
 
   function tick(now = clock.now()) {
@@ -101,12 +105,20 @@ function createDetector({ config = defaults.config, deps = {} } = {}) {
     return changes;
   }
 
+  function isRanked(state) {
+    // A new key is invisible until settlement. A quiet hot key stays until exit.
+    return mode !== "fixed" || state.count > 0 || state.level > 0;
+  }
+
   function getTopK(n = topK) {
     if (!(n > 0)) return [];
-    if (n > topK) return [...states.values()].sort(compare).slice(0, n).map(state => detection(state));
+    if (n > topK) {
+      return [...states.values()].filter(isRanked).sort(compare).slice(0, n).map(state => detection(state));
+    }
     // Keep the dashboard's small top K without sorting all the cold keys.
     const best = [];
     for (const state of states.values()) {
+      if (!isRanked(state)) continue;
       if (best.length === n && compare(state, best[n - 1]) >= 0) continue;
       best.push(state);
       best.sort(compare);

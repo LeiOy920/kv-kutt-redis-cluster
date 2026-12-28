@@ -101,6 +101,14 @@ test("all three CLI processes use byte-identical traces and match the hand-count
     assert.ok(csv.some(row => row.startsWith("60000," + X + ",1,2,")));
     assert.ok(csv.some(row => row.startsWith("61000," + Y + ",1,0,")));
     assert.ok(csv.some(row => row.startsWith((fixed ? "120000" : "110000") + "," + Y + ",0,0,exit,")));
+    if (fixed) {
+      for (const line of csv) {
+        const [time, key, , , , rate] = line.split(",");
+        const end = Math.floor(Number(time) / 10000) * 10000;
+        // X and Y start and stop on fixed window boundaries.
+        assert.equal(Number(rate), trueKey(end - 1) === key ? 40 : 0, line);
+      }
+    }
   }
 });
 

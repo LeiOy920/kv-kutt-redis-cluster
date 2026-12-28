@@ -12,7 +12,9 @@ function createFixed(states) {
     },
     expire(slot) {
       for (const state of buckets[slot].keys()) {
-        if (!state.level && !buckets[1 - slot].has(state)) states.delete(state.key);
+        // A boundary request can recycle this slot before tick has replaced
+        // the published ranking. Keep even cold keys in that ranking until then.
+        if (!state.count && !state.level && !buckets[1 - slot].has(state)) states.delete(state.key);
       }
       buckets[slot].clear();
     }

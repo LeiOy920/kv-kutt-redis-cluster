@@ -53,6 +53,49 @@ test("fixed matches the shared timeline, including an empty window and a direct 
   }
 });
 
+test("fixed ranks the last settled window while observe counts the open one", () => {
+  const d = make("fixed");
+  const X = buildLinkKey(null, "X"), Y = buildLinkKey(null, "Y");
+  const ranks = n => d.getTopK(n).map(({ key, rate, level }) => [key, rate, level]);
+  hits(d, 400, 9000, X);
+  assert.deepEqual(d.getTopK(), []);
+  d.tick(10000);
+  assert.equal(hits(d, 40, 10500, Y).rate, 4);
+  assert.deepEqual(d.tick(11000), []);
+  assert.deepEqual(ranks(), [[X, 40, 2]]);
+  assert.deepEqual(d.observe(X, 11001), {
+    key: X, count: 1, rate: 0.1, level: 2, isHot: true, event: null
+  });
+  assert.deepEqual(ranks(100), [[X, 40, 2]]);
+  assert.deepEqual(d.snapshot(), d.getTopK());
+  assert.equal(d.snapshot()[0].count, 400);
+  d.tick(20000);
+  assert.deepEqual(ranks(), [[Y, 4, 0], [X, 0.1, 2]]);
+  assert.deepEqual(d.snapshot().map(item => [item.key, item.rate]), [[X, 0.1]]);
+  assert.deepEqual(d.tick(30000).map(item => [item.key, item.event]), [[X, "exit"]]);
+  assert.deepEqual(d.getTopK(), []);
+});
+
+test("fixed keeps a settled cold key and a silent hot key until the next publication", () => {
+  const d = make("fixed");
+  hits(d, 120, 100, "hot");
+  hits(d, 50, 200, "cold");
+  d.tick(10000);
+  const previous = d.getTopK();
+  hits(d, 310, 15000, "next");
+  // The first request of the third window can beat the second timer.
+  hits(d, 400, 20000, "future");
+  assert.deepEqual(d.getTopK(), previous);
+  assert.deepEqual(d.snapshot(), [previous[0]]);
+  d.tick(20007);
+  assert.deepEqual(d.getTopK().map(x => [x.key, x.count]), [["next", 310], ["hot", 0]]);
+  assert.deepEqual(d.snapshot(), d.getTopK());
+  assert.deepEqual(d.tick(29999), []);
+  assert.deepEqual(d.getTopK(1).map(x => x.key), ["next"]);
+  d.tick(30000);
+  assert.deepEqual(d.snapshot().map(x => [x.key, x.rate]), [["future", 40], ["next", 0]]);
+});
+
 for (const mode of ["fixed", "sliding", "cms"]) {
   test(mode + " uses inclusive promotions, strict demotions and resets interrupted streaks", () => {
     const d = make(mode);
