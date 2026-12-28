@@ -49,6 +49,18 @@ async function cli(t, plan, args, env = {}, input) {
     { env: { KV_EXPERIMENT_MODE: "1", ...env } });
 }
 
+// Writes within a batch may arrive in any order. Check every address exactly once.
+function assertCreates(calls, first, count, targetPrefix) {
+  const sorted = [...calls].sort((a, b) => a.body.customurl.localeCompare(b.body.customurl));
+  assert.equal(sorted.length, count);
+  for (const [i, call] of sorted.entries()) {
+    const address = "k" + String(first + i).padStart(6, "0");
+    assert.equal(call.method, "POST");
+    assert.equal(call.path, "/api/v2/links");
+    assert.deepEqual(call.body, { customurl: address, target: targetPrefix + address });
+  }
+}
+
 test("seed paginates before writes, updates only eligible defaults and bounds concurrency", async t => {
   const rows = [
     { address: "k000001", target: prefix + "k000001" },
@@ -72,10 +84,14 @@ test("seed paginates before writes, updates only eligible defaults and bounds co
   assert.deepEqual(result, { created: 20, updated: 1, skipped: 2 });
   assert.ok(peak > 1 && peak <= 10);
   assert.ok(calls.every(call => call.headers["x-api-key"] === "test-key"));
-  assert.equal(calls[3].path, "/api/v2/links/update-me");
-  assert.deepEqual(calls[3].body, { target: prefix + "k000002" });
-  assert.deepEqual(calls[4].body, { customurl: "k000004", target: prefix + "k000004" });
-  assert.ok(!calls.some(call => call.method === "DELETE"));
+  assert.deepEqual(calls.slice(0, 3).map(c => [c.method, c.query.get("skip")]),
+    [["GET", "0"], ["GET", "2"], ["GET", "4"]]);
+  const writes = calls.slice(3);
+  const updates = writes.filter(c => c.method === "PATCH");
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].path, "/api/v2/links/update-me");
+  assert.deepEqual(updates[0].body, { target: prefix + "k000002" });
+  assertCreates(writes.filter(c => c.method !== "PATCH"), 4, 20, prefix);
   await assert.rejects(bench.seed({ limit: -1 }), /size/);
 });
 
@@ -90,7 +106,9 @@ test("CLI seed uses login cookie once, respects --limit, plan prefix and ignores
   assert.deepEqual(JSON.parse(stdout), { created: 2, updated: 0, skipped: 0 });
   assert.deepEqual(calls[0].body, { email: "test@example.org", password: "test-password" });
   assert.ok(calls.slice(1).every(call => call.headers.cookie === "token=test-cookie"));
-  assert.equal(calls[2].body.target, target + "k000001");
+  assert.equal(calls[1].method, "GET");
+  assert.equal(calls[1].path, "/api/v2/links");
+  assertCreates(calls.slice(2), 1, 2, target);
 });
 
 test("CLI reports the failing check endpoint and never follows a management redirect", async t => {

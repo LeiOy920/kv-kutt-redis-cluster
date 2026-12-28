@@ -68,6 +68,30 @@ class PlotTests(unittest.TestCase):
             self.assertEqual({row["runId"] for row in csv.DictReader(csvfile)},
                              {e["runId"] for e in entries[:-1]})
 
+    def test_footer_clears_two_line_ticks(self):
+        from unittest.mock import patch
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.figure import Figure
+        from .plot import draw
+
+        def check(fig, path, dpi):
+            fig.set_dpi(dpi)
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            ticks = [t.get_window_extent(renderer) for ax in fig.axes if ax.get_visible()
+                     for t in ax.get_xticklabels()]
+            refs = [t.get_window_extent(renderer) for t in fig.texts if t.get_text().startswith("run-")]
+            self.assertEqual(len(refs), len(rows))
+            self.assertGreater(min(t.y0 for t in ticks), max(r.y1 for r in refs))
+            self.assertGreaterEqual(min(r.y0 for r in refs), 0)
+
+        rows = [dict(runId=f"run-{i}", label="ABC"[i // 3], mode="local",
+                     metrics=dict(samples=240, peakRssBytes=50000000)) for i in range(9)]
+        with patch.object(Figure, "savefig", check):
+            draw(plt, self.batch, "E3", rows)
+
     def test_invalid(self):
         p = next(expand(arguments(["--experiment", "smoke"]), "test"))
         entry = make_run(p, self.results)
