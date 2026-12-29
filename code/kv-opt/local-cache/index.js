@@ -6,13 +6,19 @@ const { createInvalidator } = require("./invalidation");
 
 function createCache({ config = defaults.config, deps = {} } = {}) {
   const clock = deps.clock ?? Date;
-  const store = createPolicyStore({ config, clock });
+  let available = () => true;
+  const store = createPolicyStore({
+    config,
+    clock,
+    isAvailable: () => available()
+  });
   const invalidator = createInvalidator({
     config: store.config,
     deps,
     onInvalidate: event => store.invalidate(event),
     onClearValues: () => store.clearValues()
   });
+  available = invalidator.isAvailable;
 
   return {
     getLocal: store.getLocal,

@@ -47,7 +47,11 @@ function resolveBusinessUntil(entry) {
   return Math.min(fromEntry, fromLink);
 }
 
-function createPolicyStore({ config: rawConfig = defaults.config, clock = Date } = {}) {
+function createPolicyStore({
+  config: rawConfig = defaults.config,
+  clock = Date,
+  isAvailable = () => true
+} = {}) {
   const config = normalizeConfig(rawConfig);
   // Map maintains recency order: least-recently-used at head, most-recently-used at tail.
   const values = new Map();
@@ -91,7 +95,7 @@ function createPolicyStore({ config: rawConfig = defaults.config, clock = Date }
   }
 
   function getLocal(key, now = clock.now()) {
-    if (config.cache === "off" || typeof key !== "string") {
+    if (config.cache === "off" || !isAvailable() || typeof key !== "string") {
       counts.misses++;
       return null;
     }
@@ -117,6 +121,7 @@ function createPolicyStore({ config: rawConfig = defaults.config, clock = Date }
     validateEntry(entry);
     if (
       config.cache === "off" ||
+      !isAvailable() ||
       (config.cache === "hot" && !(Number.isFinite(level) && level >= 1)) ||
       typeof key !== "string" ||
       key !== entry.key ||

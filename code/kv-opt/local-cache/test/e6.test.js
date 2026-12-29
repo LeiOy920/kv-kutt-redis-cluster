@@ -69,6 +69,7 @@ async function startDualClusterHarness(initialConfig) {
     if (config.cache !== "off") await cache.subscribe();
     let l1Hits = 0;
     let l1Misses = 0;
+    let since = Date.now();
 
     async function rebuild(nextConfig, bumpRevision) {
       validateConfig(nextConfig);
@@ -83,6 +84,7 @@ async function startDualClusterHarness(initialConfig) {
       cache = nextCache;
       l1Hits = 0;
       l1Misses = 0;
+      since = Math.max(Date.now(), since + 1);
       await prevCache.close();
       return structuredClone(config);
     }
@@ -166,7 +168,7 @@ async function startDualClusterHarness(initialConfig) {
         instanceId: id,
         revision: config.revision,
         l1: { hits: l1Hits, misses: l1Misses, size: cache.stats().size },
-        totals: { l1Hits, l1Misses }
+        totals: { since, l1Hits, l1Misses }
       }),
       close: () => cache.close()
     };
@@ -625,4 +627,209 @@ test("dual-instance real local-cache regression: update, rename, delete, ban, re
   const protectedRes = await fetch(`${urlB}/secret1`, { redirect: "manual" });
   assert.equal(protectedRes.status, 200);
   assert.equal(harness.runtimes.B.getSnapshot().l1.size, sizeBefore);
+});
+
+test("P2 regression: e6.js rejects mismatched live instance config (sql+off+hybrid) and uncached prewarm", async t => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kv-t4-p2-cfg-"));
+  // Start live instances in default baseline state: sql + off + hybrid
+  const sqlBaseline = { ...defaults.config, store: "sql", cache: "off", invalidation: "hybrid" };
+  const harness = await startDualClusterHarness(sqlBaseline);
+
+  t.after(async () => {
+    await harness.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const e6Plan = {
+    ...require("../../../contracts/fixtures/plan-e6.json"),
+    instances: harness.instances,
+    pollMs: 15,
+    observationMs: 120
+  };
+
+  // 1. Standalone e6.js against sql+off+hybrid must fail immediately at verify-config!
+  await assert.rejects(
+    () => runE6(e6Plan, path.join(tmpRoot, "mismatch-sql")),
+    /verify-config failed: Live instance config mismatch with plan/
+  );
+
+  // 2. Half-applied config (A matches plan, B still sql+off+hybrid) must fail at verify-config!
+  await harness.runtimes.A.applyConfig(e6Plan.config);
+  await assert.rejects(
+    () => runE6(e6Plan, path.join(tmpRoot, "mismatch-ab")),
+    /verify-config failed: Instance A and B live configurations or revisions do not match/
+  );
+
+  // 3. Matching config, but totals.l1Hits does not advance on prewarm read #2 -> fails at prewarm!
+  let l1HitsFrozen = 0;
+  const fakeFetch = async url => {
+    const u = new URL(url);
+    if (u.pathname === defaults.paths.config) {
+      return new Response(JSON.stringify({ ...e6Plan.config, revision: 3 }), { status: 200 });
+    }
+    if (u.pathname === defaults.paths.metrics) {
+      return new Response(
+        JSON.stringify({
+          instanceId: "B",
+          revision: 3,
+          totals: { since: 1000, l1Hits: l1HitsFrozen, l1Misses: 2 }
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "https://example.org/v1/k000002" }
+    });
+  };
+  await assert.rejects(
+    () =>
+      runE6(e6Plan, path.join(tmpRoot, "no-l1-hit"), {
+        fetch: fakeFetch,
+        bench: {
+          armDrop: async () => ({ armed: true }),
+          mutate: async () => {
+            throw new Error("should not reach mutate");
+          }
+        }
+      }),
+    /prewarm failed: Instance B prewarm did not hit L1 cache/
+  );
+});
+
+test("P2 regression: e6.js strictly enforces (committedAt, committedAt + observationMs] and fails if window has 0 samples", async t => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kv-t4-p2-win-"));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+  const basePlan = {
+    ...require("../../../contracts/fixtures/plan-e6.json"),
+    loss: "normal",
+    pollMs: 50,
+    observationMs: 10_000
+  };
+
+  // 1. All post-commit samples start at committedAt + 10,070 ms (outside 10s observation window) -> MUST FAIL!
+  let fakeNow = 1_000_000;
+  let hits = 0;
+  let redirectCalls = 0;
+  const committedAt = 1_000_200;
+
+  const lateFetch = async url => {
+    const u = new URL(url);
+    if (u.pathname === defaults.paths.config) {
+      return new Response(JSON.stringify({ ...basePlan.config, revision: 1 }), { status: 200 });
+    }
+    if (u.pathname === defaults.paths.metrics) {
+      return new Response(
+        JSON.stringify({ instanceId: "B", revision: 1, totals: { since: 1, l1Hits: hits } }),
+        { status: 200 }
+      );
+    }
+    redirectCalls++;
+    if (redirectCalls >= 2) hits++;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location:
+          fakeNow > committedAt
+            ? `https://example.org/v1/e6/${basePlan.runId}-normal/k000002`
+            : "https://example.org/v1/k000002"
+      }
+    });
+  };
+
+  const outLate = path.join(tmpRoot, "late-window");
+  await assert.rejects(
+    () =>
+      runE6(basePlan, outLate, {
+        now: () => fakeNow,
+        sleep: async ms => {
+          fakeNow += ms;
+        },
+        fetch: lateFetch,
+        bench: {
+          armDrop: async () => ({ armed: true }),
+          mutate: async () => {
+            // Simulate mutate returning only at committedAt + 10,070 ms!
+            fakeNow = committedAt + 10_070;
+            return {
+              eventId: `${basePlan.runId}-normal`,
+              op: "update",
+              source: "A",
+              committedAt,
+              keys: [{ key: "link:default:k000002", version: 2 }]
+            };
+          }
+        }
+      }),
+    /No valid read samples within observation window/
+  );
+  const failedReport = JSON.parse(fs.readFileSync(path.join(outLate, "summary.json"), "utf8"));
+  assert.equal(failedReport.status, "failed");
+  assert.equal(failedReport.metrics.samples, 0);
+  assert.ok(failedReport.limitations.includes("观察窗口内无有效读取样本"));
+
+  // 2. Exact boundary check: committedAt excluded, committedAt+1 and committedAt+10000 included, committedAt+10001 excluded.
+  const boundaryTimes = [
+    900, // warm1
+    920, // warm2
+    950, // pre-commit poll #1
+    1000, // exact committedAt -> excluded
+    1001, // lower bound +1ms -> included (stale)
+    11_000, // exact committedAt + 10000 -> included (fresh)
+    11_001 // committedAt + 10001 -> outside window, loop stops / excluded
+  ];
+  let timeCursor = 0;
+  let bHits = 0;
+  let bReads = 0;
+  const currentBoundaryTime = () => boundaryTimes[Math.min(timeCursor, boundaryTimes.length - 1)];
+
+  const boundaryFetch = async url => {
+    const u = new URL(url);
+    if (u.pathname === defaults.paths.config) {
+      return new Response(JSON.stringify({ ...basePlan.config, revision: 1 }), { status: 200 });
+    }
+    if (u.pathname === defaults.paths.metrics) {
+      return new Response(
+        JSON.stringify({ instanceId: "B", revision: 1, totals: { since: 1, l1Hits: bHits } }),
+        { status: 200 }
+      );
+    }
+    const t = boundaryTimes[Math.min(timeCursor, boundaryTimes.length - 1)];
+    timeCursor++;
+    bReads++;
+    if (bReads >= 2) bHits++;
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location:
+          t >= 11_000
+            ? `https://example.org/v1/e6/${basePlan.runId}-normal/k000002`
+            : "https://example.org/v1/k000002"
+      }
+    });
+  };
+
+  const outBoundary = path.join(tmpRoot, "boundary-window");
+  const boundarySummary = await runE6(basePlan, outBoundary, {
+    now: currentBoundaryTime,
+    sleep: async () => {},
+    fetch: boundaryFetch,
+    bench: {
+      armDrop: async () => ({ armed: true }),
+      mutate: async () => ({
+        eventId: `${basePlan.runId}-normal`,
+        op: "update",
+        source: "A",
+        committedAt: 1000,
+        keys: [{ key: "link:default:k000002", version: 2 }]
+      })
+    }
+  });
+  assert.equal(boundarySummary.status, "passed");
+  assert.equal(boundarySummary.metrics.samples, 2);
+  assert.equal(boundarySummary.metrics.staleReads, 1);
+  assert.equal(boundarySummary.metrics.freshReads, 1);
+  assert.equal(boundarySummary.metrics.maxStaleMs, 1);
+  assert.equal(boundarySummary.metrics.unrecovered, false);
 });

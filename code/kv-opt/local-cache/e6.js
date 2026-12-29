@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { parseArgs } = require("node:util");
+const { parseArgs, isDeepStrictEqual } = require("node:util");
 const {
   defaults,
   buildLinkKey,
@@ -31,6 +31,10 @@ function validateE6Plan(plan) {
   ensure(typeof plan.group === "string" && plan.group.length > 0, "Missing group");
   ensure(Number.isSafeInteger(plan.repeat) && plan.repeat >= 1, "Invalid repeat");
   validateConfig(plan.config);
+  ensure(
+    plan.config.store === "cluster" && plan.config.cache !== "off",
+    "E6 requires store=cluster and an enabled L1 cache policy"
+  );
   ensure(["normal", "drop"].includes(plan.loss), "Invalid E6 loss mode");
   ensure(
     Array.isArray(plan.instances) && plan.instances.length >= 2,
@@ -69,6 +73,25 @@ function buildEventId(plan) {
   return id;
 }
 
+async function fetchJson(fetchImpl, url, headers = {}) {
+  const response = await fetchImpl(url, {
+    method: "GET",
+    headers: { Accept: "application/json", ...headers },
+    redirect: "manual",
+    signal: AbortSignal.timeout(10000)
+  });
+  const text = await response.text();
+  ensure(
+    response.status === 200,
+    `GET ${new URL(url).pathname} HTTP ${response.status}, expected 200`
+  );
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`GET ${new URL(url).pathname} returned invalid JSON`);
+  }
+}
+
 async function probeRedirect(fetchImpl, url, now) {
   const startMs = Math.trunc(now());
   try {
@@ -99,12 +122,33 @@ async function probeRedirect(fetchImpl, url, now) {
   }
 }
 
+async function verifyLiveConfigs(fetchImpl, instanceA, instanceB, planConfig, adminHeaders) {
+  const [configA, configB] = await Promise.all([
+    fetchJson(fetchImpl, `${instanceA}${defaults.paths.config}`, adminHeaders),
+    fetchJson(fetchImpl, `${instanceB}${defaults.paths.config}`, adminHeaders)
+  ]);
+  validateConfig(configA);
+  validateConfig(configB);
+  ensure(
+    isDeepStrictEqual(configA, configB),
+    "Instance A and B live configurations or revisions do not match"
+  );
+  const expected = { ...planConfig, revision: configA.revision };
+  ensure(
+    isDeepStrictEqual(configA, expected),
+    `Live instance config mismatch with plan (expected store=${planConfig.store},cache=${planConfig.cache},invalidation=${planConfig.invalidation}; got store=${configA.store},cache=${configA.cache},invalidation=${configA.invalidation})`
+  );
+  return configB;
+}
+
 async function runE6(plan, outDir, deps = {}) {
   const { pollMs, observationMs } = validateE6Plan(plan);
   const benchApi = deps.bench ?? defaultBench;
   const fetchImpl = deps.fetch ?? globalThis.fetch;
   const now = deps.now ?? (() => Date.now());
   const sleep = deps.sleep ?? defaultSleep;
+  const adminToken = deps.adminToken ?? process.env[defaults.auth.adminEnv];
+  const adminHeaders = adminToken ? { [defaults.auth.adminHeader]: adminToken } : {};
 
   ensure(typeof outDir === "string" && outDir.trim().length > 0, "Missing --out directory");
   fs.mkdirSync(outDir, { recursive: true });
@@ -114,14 +158,24 @@ async function runE6(plan, outDir, deps = {}) {
     throw new Error("Output files already exist in " + outDir);
   }
 
+  const instanceA = new URL(plan.instances[0]).origin;
   const instanceB = new URL(plan.instances[1]).origin;
   const address = pickSyntheticAddress(plan);
   const key = buildLinkKey(null, address);
   const readUrl = `${instanceB}/${address}`;
   const eventId = buildEventId(plan);
 
-  let stage = "arm-drop";
+  let stage = "verify-config";
   try {
+    const liveConfigB = await verifyLiveConfigs(
+      fetchImpl,
+      instanceA,
+      instanceB,
+      plan.config,
+      adminHeaders
+    );
+
+    stage = "arm-drop";
     if (plan.loss === "drop") {
       await benchApi.armDrop({
         instances: plan.instances,
@@ -131,18 +185,68 @@ async function runE6(plan, outDir, deps = {}) {
     }
 
     stage = "prewarm";
-    // Prewarm Instance B twice: first read populates Redis + L1 on cold cache,
-    // second read verifies Instance B serves a consistent 302 from warm cache.
+    const metricsBefore = await fetchJson(
+      fetchImpl,
+      `${instanceB}${defaults.paths.metrics}`,
+      adminHeaders
+    );
+    ensure(
+      metricsBefore?.instanceId === undefined || metricsBefore.instanceId === "B",
+      "Unexpected instanceId on Instance B metrics"
+    );
+    ensure(
+      metricsBefore?.revision === liveConfigB.revision,
+      "Instance B metrics/config revision mismatch"
+    );
+    const hits0 = metricsBefore?.totals?.l1Hits;
+    ensure(
+      Number.isSafeInteger(hits0) && hits0 >= 0,
+      "Instance B metrics missing valid totals.l1Hits"
+    );
+
+    // Read #1 populates Redis + L1 on cold cache (or hits L1 if already warm).
     const warm1 = await probeRedirect(fetchImpl, readUrl, now);
     ensure(
       !warm1.error && warm1.status === 302 && typeof warm1.location === "string" && warm1.location,
       `Instance B prewarm failed (HTTP ${warm1.status})`
     );
     const oldTarget = warm1.location;
+    ensure(
+      oldTarget !== "/404" && oldTarget !== "/banned",
+      `Instance B prewarm returned invalid redirect target (${oldTarget})`
+    );
+
+    const metricsMid = await fetchJson(
+      fetchImpl,
+      `${instanceB}${defaults.paths.metrics}`,
+      adminHeaders
+    );
+    const hits1 = metricsMid?.totals?.l1Hits;
+    ensure(
+      Number.isSafeInteger(hits1) && hits1 >= hits0,
+      "Instance B totals.l1Hits invalid after first prewarm read"
+    );
+
+    // Read #2 must hit Instance B's L1 cache and advance totals.l1Hits.
     const warm2 = await probeRedirect(fetchImpl, readUrl, now);
     ensure(
       !warm2.error && warm2.status === 302 && warm2.location === oldTarget,
       `Instance B warm confirmation mismatch (HTTP ${warm2.status})`
+    );
+
+    const metricsAfter = await fetchJson(
+      fetchImpl,
+      `${instanceB}${defaults.paths.metrics}`,
+      adminHeaders
+    );
+    const hits2 = metricsAfter?.totals?.l1Hits;
+    ensure(
+      metricsBefore?.totals?.since === metricsAfter?.totals?.since,
+      "Instance B totals.since changed during prewarm"
+    );
+    ensure(
+      Number.isSafeInteger(hits2) && hits2 > hits1,
+      `Instance B prewarm did not hit L1 cache (totals.l1Hits remained ${hits2})`
     );
 
     const prefix = String(plan.targetPrefix || defaults.experiment.targetPrefix).replace(
@@ -197,7 +301,7 @@ async function runE6(plan, outDir, deps = {}) {
         eventId
       });
       stage = "observe";
-      stopAfterMs = Math.max(commit.committedAt + observationMs, now() + pollMs);
+      stopAfterMs = commit.committedAt + observationMs;
       await pollLoop;
     } catch (err) {
       aborted = true;
@@ -212,14 +316,36 @@ async function runE6(plan, outDir, deps = {}) {
     const oldVersion = Math.max(0, newVersion - 1);
     const windowLimit = committedAt + observationMs;
 
-    // Discard pre-commit and boundary-uncertain samples (startMs <= committedAt).
-    let postCommit = rawSamples.filter(
+    // Strictly retain only samples initiated within (committedAt, committedAt + observationMs].
+    const postCommit = rawSamples.filter(
       s => s.startMs > committedAt && s.startMs <= windowLimit
     );
     if (postCommit.length === 0) {
-      postCommit = rawSamples.filter(s => s.startMs > committedAt);
+      const emptySummary = {
+        runId: plan.runId,
+        experiment: plan.experiment,
+        group: plan.group,
+        repeat: plan.repeat,
+        status: "failed",
+        metrics: {
+          samples: 0,
+          staleReads: 0,
+          freshReads: 0,
+          staleRatio: null,
+          maxStaleMs: null,
+          unrecovered: null
+        },
+        limitations: ["观察窗口内无有效读取样本"]
+      };
+      fs.writeFileSync(readsPath, CSV_HEADER, { encoding: "utf8", flag: "wx" });
+      fs.writeFileSync(summaryPath, JSON.stringify(emptySummary, null, 2) + "\n", {
+        encoding: "utf8",
+         flag: "wx"
+      });
+      throw new Error(
+        `No valid read samples within observation window (${committedAt}, ${windowLimit}]`
+      );
     }
-    ensure(postCommit.length > 0, "No post-commit read samples collected");
 
     let staleReads = 0;
     let freshReads = 0;
