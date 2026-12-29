@@ -190,7 +190,9 @@ def draw(plt, batch, exp, rows):
         note = " [UNRECOVERED]" if row["metrics"].get("unrecovered") else ""
         refs.extend(textwrap.wrap(f"{row['runId']}   n={row['metrics']['samples']}{note}", 105))
     nrows = math.ceil(len(panels) / 2)
-    footer = .45 + .19 * len(refs)
+    # Reserve space in inches for two-line ticks, references and bottom padding.
+    tick_space, line_height = .45, .19
+    footer = tick_space + line_height * len(refs) + .2
     height = 3.25 * nrows + footer + 1
     fig, axes = plt.subplots(nrows, 2, figsize=(13, height), squeeze=False)
     fig.subplots_adjust(left=.085, right=.97, top=1 - 1.05 / height, bottom=footer / height,
@@ -199,7 +201,7 @@ def draw(plt, batch, exp, rows):
     fig.text(.055, 1 - .62 / height, f"{rows[0]['mode']}   |   dots = repeats in order   |   line = median"
              "   |   n = valid repeats (below: raw samples)", fontsize=9)
     for i, ref in enumerate(refs):
-        fig.text(.06, (footer - .24 - i * .19) / height, ref, fontsize=8,
+        fig.text(.06, (footer - tick_space - i * line_height) / height, ref, va="top", fontsize=8,
                  color="#a43424" if "UNRECOVERED" in ref else "#435375")
     for ax, panel in zip(axes.flat, panels):
         key, title, *layer = panel
