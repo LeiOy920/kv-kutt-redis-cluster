@@ -1,0 +1,13 @@
+{
+  "name": "@kv/local-cache",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "ioredis": "5.4.2"
+  }
+}
