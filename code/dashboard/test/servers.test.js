@@ -61,6 +61,20 @@ test("mock frames exercise heating, two copies, L1 and B timeout through proxy",
   await request(api + "mock-frame", "POST", { frame: -1 }, 400);
 });
 
+test("GET /api/metrics serves the same dual-instance counters and routing as the dashboard", async t => {
+  const { proxy, api, mock } = await setup(t);
+  await request(api + "mock-frame", "POST", { frame: 2, auto: false });
+  const state = await request(api + "state");
+  const summary = await request(proxy + "/api/metrics");
+  for (const field of ["nodes", "hot", "routes", "totals"]) {
+    assert.deepEqual(summary[field], state[field]);
+  }
+  const a = await request(mock + "/a/api/kv-metrics");
+  const b = await request(mock + "/b/api/kv-metrics");
+  assert.ok(summary.instances.A.online && summary.instances.B.online);
+  assert.equal(summary.totals.copy, a.totals.copy + b.totals.copy);
+});
+
 test("mock benchmark endpoints provide 200, 400, 409 and dual configuration read-back", async t => {
   const { api, mock } = await setup(t);
   const config = mock + "/a/api/kv-config";

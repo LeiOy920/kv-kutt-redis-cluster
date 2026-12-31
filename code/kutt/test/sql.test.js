@@ -1,5 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const path = require("node:path");
 const db = require("./sqlite");
 const kv = require("../server/kv");
 const query = require("../server/queries");
@@ -36,6 +37,10 @@ before(async () => {
 after(async () => {
   await kv.close();
   await db.destroy();
+});
+
+test("Knex locates Kutt migrations independently of the caller's working directory", () => {
+  assert.equal(require("../knexfile").migrations.directory, path.resolve(__dirname, "../server/migrations"));
 });
 
 test("migration, create, update, rename, ban, delete and recreate retain per-key floors", async () => {

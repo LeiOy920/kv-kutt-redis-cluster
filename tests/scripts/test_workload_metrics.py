@@ -1,11 +1,12 @@
 import collections
+import hashlib
 import json
 import math
 from pathlib import Path
 import tempfile
 import unittest
 
-from .metrics import REQUESTS, cv, http_report, percentile99, recovery, split_ratio, timeline
+from .metrics import REQUESTS, cv, http_report, percentile99, recovery, split_ratio, timeline, validate_special
 from .workload import KEY, Workload, sequence_digest
 
 
@@ -53,6 +54,32 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(top, sorted(top, reverse=True))
         self.assertGreater(top[0], 5500)
 
+    def test_stride_interleaves_reference_stream(self):
+        for traffic in ("zipf", "uniform", "hot-swap"):
+            with self.subTest(traffic=traffic):
+                plan = dict(self.plan, traffic=traffic)
+                reference = Workload(plan)
+                workers = [Workload(plan, stride=4, offset=i) for i in range(4)]
+                for i in range(6000):
+                    self.assertEqual(workers[i % 4].next(i / 100), reference.next(i / 100))
+        for stride, offset in ((0, 0), (-1, 0), (2, -1), (2, 2), (1.5, 0)):
+            with self.assertRaises(ValueError):
+                Workload(self.plan, stride=stride, offset=offset)
+
+    def test_cpu_limit_counts_host_or_hottest_worker(self):
+        plan = dict(self.plan, experiment="E8", runId="test", config=dict(store="cluster"),
+                    repeat=1, group="A", durationSec=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fake_http(plan, folder)
+            log = folder / "metrics.jsonl"
+            frames = [json.loads(line) for line in log.read_text().splitlines()]
+            for i, field in enumerate(["hostCpu", "locustCpu", "locustCpu"]):
+                frames[i][field] = 95
+                log.write_text("".join(json.dumps(frame) + "\n" for frame in frames))
+                report = http_report(plan, folder)
+                self.assertEqual(report["status"], "incomplete" if i == 2 else "passed")
+
     def test_swaps(self):
         stream = Workload(dict(self.plan, traffic="hot-swap"))
         self.assertEqual([stream.at_rank(1, t) for t in (19.99, 20, 39, 40)], [
@@ -73,6 +100,23 @@ class WorkloadTests(unittest.TestCase):
         self.assertAlmostEqual(cv([1, 2, 3]), math.sqrt(2 / 3) / 2)
         self.assertIsNone(cv([0, 0, 0]))
         self.assertIsNone(percentile99([]))
+
+    def test_kv_hash_uses_dispatch_order_and_requires_contiguous_unique_seq(self):
+        plan = dict(runId="kv", experiment="E1", group="C", repeat=1, layer="kv", durationSec=1)
+        metrics = dict(ops=2, qps=2, p99Ms=2, sequenceSha256=hashlib.sha256(b"a\nb\n").hexdigest())
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "summary.json").write_text(json.dumps(dict(plan, status="passed", metrics=metrics)))
+
+            def validate(first, second):
+                (folder / "operations.csv").write_text(
+                    f"seq,startMs,key,elapsedMs,ok,error\n{first},1,b,1,1,\n{second},1,a,2,1,\n")
+                return validate_special(plan, folder)
+
+            self.assertEqual(validate(2, 1)["metrics"]["samples"], 2)
+            for pair in [(1, 1), (2, 2), (3, 1), (1, 2)]:
+                with self.subTest(pair=pair), self.assertRaises(ValueError):
+                    validate(*pair)
 
     def test_recovery_and_events(self):
         shares = [.5] * 20 + [.9, .5, .6, .55, .5, .53] + [.7] * 34

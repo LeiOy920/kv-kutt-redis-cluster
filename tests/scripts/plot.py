@@ -183,6 +183,9 @@ def points(ax, groups, title):
 
 def draw(plt, batch, exp, rows):
     panels = PANELS.get(exp, [])
+    if exp == "E1":
+        layers = {row["layer"] for row in rows}
+        panels = [panel for panel in panels if panel[2] in layers]
     if exp == "E7":
         panels = [(j, f"Swap {sec} s · formal time (s)") for j, sec in enumerate((20, 40))]
     refs = []

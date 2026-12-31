@@ -17,6 +17,16 @@ test("combined rates are weighted, P99 stays per-instance, nodes appear once", (
   assert.equal(state.reads.fallback, 4);
 });
 
+test("totals include only live instances and preserve independent reset boundaries", () => {
+  const reset = { ...B, totals: { ...B.totals, since: B.totals.since + 1, copy: 2 } };
+  const { totals } = aggregateSnapshots(A, reset, A.at);
+  assert.equal(totals.since, null);
+  assert.equal(totals.copy, A.totals.copy + 2);
+  assert.equal(totals.l1Hits, A.totals.l1Hits * 2);
+  assert.deepEqual(aggregateSnapshots({ ...A, at: A.at - 4000 }, reset, A.at).totals, reset.totals);
+  assert.equal(aggregateSnapshots(null, null, A.at).totals.redisReads, null);
+});
+
 test("empty windows and missing metrics preserve null", () => {
   const idle = { ...A, requests: 0, qps: 0, p99Ms: null, l1: { hits: 0, misses: 0 } };
   const state = aggregateSnapshots(idle, null, A.at);

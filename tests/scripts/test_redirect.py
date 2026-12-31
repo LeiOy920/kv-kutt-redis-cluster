@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,10 +24,16 @@ spec.loader.exec_module(client)
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         short = self.path[1:]
+        if short.startswith("k") and self.headers.get("Host") != "links.test":
+            self.send_error(400)
+            return
+        if short == "k000004":
+            self.close_connection = True
+            return
         if short == "timeout":
             time.sleep(.25)
-        self.send_response({"ok": 200, "missing": 404, "error": 503}.get(short, 302))
-        self.send_header("Location", PREFIX + ("wrong" if short in ("bad", "k000002") else short))
+        self.send_response({"ok": 200, "missing": 404, "error": 503, "k000003": 200}.get(short, 302))
+        self.send_header("loCATion", PREFIX + ("wrong" if short in ("bad", "k000002") else short))
         self.end_headers()
 
     def log_message(self, *args):
@@ -55,9 +62,30 @@ class RedirectTests(unittest.TestCase):
                                                            timeout=.08), case == "right")
             self.assertFalse(client.verify_redirect(session, "http://127.0.0.1:1", "test", "x", .2))
 
-    def test_headless(self):
-        plan = dict(instances=[self.base] * 2, warmupSec=1, users=2, datasetSize=2,
-                    traffic="uniform", seed=42)
+    def test_verify_redirect_fast_session(self):
+        # Keep Locust's gevent monkey-patching out of the unittest process.
+        script = """
+import sys
+from locust.contrib.fasthttp import FastHttpSession
+from locust.event import EventHook
+sys.path.insert(0, 'tests/locust')
+from locustfile import verify_redirect
+base, prefix = sys.argv[1:]
+session = FastHttpSession(base, EventHook(), None, max_retries=0)
+try:
+    for case in ('right', 'bad', 'ok', 'timeout', 'right'):
+        print(verify_redirect(session, base, case, prefix + case, timeout=.08))
+finally:
+    session.client.close()
+"""
+        proc = subprocess.run([sys.executable, "-c", script, self.base, PREFIX], cwd=ROOT,
+                              timeout=15, capture_output=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(errors="replace"))
+        self.assertEqual(proc.stdout.split(), [b"True", b"False", b"False", b"False", b"True"])
+
+    def test_fast_http_headless(self):
+        plan = dict(instances=[self.base] * 2, warmupSec=1, users=2, datasetSize=4,
+                    traffic="uniform", seed=42, hostHeader="links.test")
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
             write_json(path / "plan.json", plan)
@@ -70,6 +98,9 @@ class RedirectTests(unittest.TestCase):
             log = proc.stdout.decode(errors="replace")
             self.assertEqual(proc.returncode, 1, log)
             self.assertIn("wrong_location", log)
+            self.assertIn("http_200", log)
+            self.assertIn("connection_or_timeout", log)
+            self.assertNotIn("Traceback", log)
             self.assertIn("/<shortlink>", log)
             with (path / "requests.csv").open() as handle:
                 reader = csv.DictReader(handle)
@@ -79,4 +110,6 @@ class RedirectTests(unittest.TestCase):
             self.assertEqual({r["instanceId"] for r in rows}, {"A", "B"})
             self.assertEqual({r["ok"] for r in rows}, {"0", "1"})
             self.assertTrue(all(start <= int(r["startMs"]) < start + 1200 for r in rows))
-            self.assertTrue(all(int(r["ok"]) == r["key"].endswith("1") for r in rows))
+            self.assertEqual({(r["key"][-1], r["status"], r["locationOk"], r["ok"]) for r in rows},
+                             {("1", "302", "1", "1"), ("2", "302", "0", "0"),
+                              ("3", "200", "1", "0"), ("4", "0", "0", "0")})

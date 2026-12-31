@@ -1,5 +1,6 @@
 """Live adapters. The offline E3 path never constructs a ClusterSession."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+import csv
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ import time
 import psutil
 import requests
 
-from .metrics import http_report, validate_special
+from .metrics import REQUESTS, http_report, rows, validate_special
 from .plans import DEFAULTS, ROOT
 from .workload import KEY, PREFIX, swap_addresses
 
@@ -137,45 +138,108 @@ def smoke_update(plan, folder):
         update(PREFIX)
 
 
+def worker_users(plan):
+    users = plan["users"]
+    requested = os.getenv("KV_LOCUST_WORKERS")
+    if plan.get("readPct", 100) < 100:
+        workers = 1  # Per-key write locks and version tracking are process-local.
+    elif requested is not None:
+        if not requested.isdecimal() or int(requested) < 1:
+            raise ValueError("KV_LOCUST_WORKERS must be a positive integer")
+        workers = min(int(requested), users)
+    elif users < 4:
+        workers = 1
+    else:
+        workers = min(4, max(1, (os.cpu_count() or 1) // 2), users)
+    base, extra = divmod(users, workers)
+    return [base + (i < extra) for i in range(workers)]
+
+
 def locust_command(plan):
     return [sys.executable, "-m", "locust", "-f", "tests/locust/locustfile.py",
             "--headless", "-u", str(plan["users"]), "-r", str(plan["users"]),
             "--stop-timeout", "6", "--only-summary", "--exit-code-on-error", "1"]
 
 
-def wait_until(stamp):
-    time.sleep(max(0, stamp / 1000 - time.time()))
+def _watch_worker(proc, index, start, end):
+    # Observe exits even during a blocking metrics call or the last sampling interval.
+    code = proc.wait()
+    at = time.time_ns() // 1_000_000
+    if at < end:
+        when = "before formal window" if at < start else "during sampling"
+        raise RuntimeError(f"Locust exited {when}: worker {index} exit={code}")
+    if code:
+        raise RuntimeError(f"Locust worker {index} exit={code}")
 
 
-def capture(plan, folder, cluster, revision, proc, start):
-    load = psutil.Process(proc.pid)
-    load.cpu_percent()
+def wait_until(stamp, exits):
+    timeout = max(0, stamp / 1000 - time.time())
+    done, pending = wait(exits, timeout=timeout, return_when=FIRST_EXCEPTION)
+    for future in done:
+        future.result()
+    return pending
+
+
+def _prime_load(proc):
+    # A Windows venv launcher waits for the interpreter running Locust.
+    # Retry a transient scan failure rather than sampling an idle launcher.
+    for attempt in range(2):
+        try:
+            load = psutil.Process(proc.pid)
+            if sys.platform == "win32":
+                scan_error = None
+                for child in load.children():
+                    try:
+                        if child.cmdline()[1:3] == ["-m", "locust"]:
+                            load = child
+                            break
+                    except psutil.Error as exc:
+                        scan_error = exc
+                else:
+                    if scan_error:
+                        raise scan_error
+            load.cpu_percent()
+            return load
+        except psutil.Error as exc:
+            if proc.poll() is not None:
+                raise RuntimeError("Locust exited before formal window") from exc
+            if attempt:
+                raise RuntimeError("Cannot identify Locust CPU process") from exc
+            time.sleep(.05)
+
+
+def capture(plan, folder, cluster, revision, procs, start, exits=()):
     psutil.cpu_percent()
+    if sys.platform == "win32":
+        wait_until(start - plan["warmupSec"] * 1000, exits)
+    loads = [_prime_load(proc) for proc in procs]
     controlled = plan["experiment"] in ("E4", "E7")
     with (folder / "metrics.jsonl").open("x", encoding="utf-8") as log, ThreadPoolExecutor(1) as pool:
-        wait_until(start)
-        if proc.poll() is not None:
+        wait_until(start, exits)
+        if any(proc.poll() is not None for proc in procs):
             raise RuntimeError("Locust exited before formal window")
         control = pool.submit(bench, folder, "start-run") if controlled else None
         try:
             for second in range(plan["durationSec"] + 1):
-                wait_until(start + second * 1000)
+                wait_until(start + second * 1000, exits)
                 if second and control:
                     control.result()
-                if second < plan["durationSec"] and proc.poll() is not None:
+                if second < plan["durationSec"] and any(proc.poll() is not None for proc in procs):
                     raise RuntimeError("Locust stopped during sampling")
                 if second == plan["durationSec"] and controlled:
                     control = pool.submit(bench, folder, "stop-run")
                     controlled = False
-                try:
-                    cpu = load.cpu_percent()
-                except psutil.NoSuchProcess:
-                    if second < plan["durationSec"]:
-                        raise
-                    cpu = 0
+                cpus = []
+                for load in loads:
+                    try:
+                        cpus.append(float(load.cpu_percent()))
+                    except psutil.NoSuchProcess:
+                        if second < plan["durationSec"]:
+                            raise
+                        cpus.append(0.0)
                 frame = dict(runId=plan["runId"], second=second, at=time.time_ns() // 1_000_000,
                              formalStartMs=start, hostCpu=psutil.cpu_percent(),
-                             locustCpu=cpu)
+                             locustWorkersCpu=cpus, locustCpu=max(cpus))
                 for side, url in zip("AB", plan["instances"]):
                     frame[side] = cluster.api(url, "metrics")
                     nodes = frame[side].pop("nodes", None)
@@ -192,27 +256,74 @@ def capture(plan, folder, cluster, revision, proc, start):
                 pool.submit(bench, folder, "stop-run").result()
 
 
+def _merge_requests(folder, shards):
+    # Responses within a shard are in completion order, not dispatch order.
+    samples = [tuple(row.values()) for path in shards for row in rows(path, REQUESTS, exact=True)]
+    samples.sort(key=lambda row: int(row[0]))
+    temp = folder / "requests.tmp"
+    with temp.open("x", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(REQUESTS.split(","))
+        writer.writerows(samples)
+    temp.replace(folder / "requests.csv")
+    for path in shards:
+        path.unlink()
+
+
+def _stop_workers(procs):
+    # Killing only the Windows venv launcher leaves its interpreter running.
+    children = []
+    for proc in procs:
+        if proc.poll() is None:
+            try:
+                children.extend(psutil.Process(proc.pid).children(recursive=True))
+            except psutil.NoSuchProcess:
+                pass
+    for child in reversed(children):
+        try:
+            child.kill()
+        except psutil.NoSuchProcess:
+            pass
+    for proc in procs:
+        if proc.poll() is None:
+            proc.kill()
+    for proc in procs:
+        proc.wait()
+    if children:
+        psutil.wait_procs(children)
+
+
 def http_run(plan, folder, cluster, revision):
+    allocation = worker_users(plan)
+    workers = len(allocation)
     # Reserve startup time outside warmup. Locust holds users until the warmup gate.
-    start = time.time_ns() // 1_000_000 + (4 + plan["warmupSec"]) * 1000
+    buffer = 4 if workers == 1 else 8
+    start = time.time_ns() // 1_000_000 + (buffer + plan["warmupSec"]) * 1000
     end = start + plan["durationSec"] * 1000
     env = dict(os.environ, KV_LOCUST_PLAN=str(folder / "plan.json"),
-               KV_LOCUST_CSV=str(folder / "requests.csv"), KV_FORMAL_START_MS=str(start),
+               KV_LOCUST_WORKERS=str(workers), KV_FORMAL_START_MS=str(start),
                KV_FORMAL_END_MS=str(end), PYTHONUTF8="1")
-    with (folder / "locust.log").open("xb") as log:
-        proc = subprocess.Popen(locust_command(plan), cwd=ROOT, env=env, stdout=log, stderr=log)
+    procs, shards, exits = [], [], []
+    with ThreadPoolExecutor(workers) as pool:
         try:
-            capture(plan, folder, cluster, revision, proc, start)
-            code = proc.wait(timeout=15)
+            for index, users in enumerate(allocation):
+                suffix = f"-w{index}" if workers > 1 else ""
+                shard = folder / f"requests{suffix}.csv"
+                shards.append(shard)
+                worker_env = dict(env, KV_LOCUST_WORKER_INDEX=str(index), KV_LOCUST_CSV=str(shard))
+                with (folder / f"locust{suffix}.log").open("xb") as log:
+                    proc = subprocess.Popen(locust_command(dict(plan, users=users)), cwd=ROOT,
+                                            env=worker_env, stdout=log, stderr=log)
+                procs.append(proc)
+                exits.append(pool.submit(_watch_worker, proc, index, start, end))
+            capture(plan, folder, cluster, revision, procs, start, exits)
+            if wait_until(end + 15000, exits):
+                raise RuntimeError("Locust worker timed out after formal window")
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-    report = http_report(plan, folder)
-    if code:
-        report["status"] = "failed"
-        report["limitations"].append(f"Locust exit={code}")
-    return report
+            _stop_workers(procs)
+    if workers > 1:
+        _merge_requests(folder, shards)
+    return http_report(plan, folder)
 
 
 def run_online(plan, folder, cluster):

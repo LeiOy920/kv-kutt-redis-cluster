@@ -1,4 +1,4 @@
-"""Single-process headless Locust client. Importing verify_redirect needs no Locust runtime."""
+"""Headless Locust worker. Importing verify_redirect needs no Locust runtime."""
 import csv
 import json
 import os
@@ -12,18 +12,34 @@ from urllib.parse import urlsplit
 import requests
 
 
-def redirect_error(response, expected):
-    if response.status_code != 302:
-        return f"http_{response.status_code}" if response.status_code else "connection_or_timeout"
-    if response.headers.get("Location") != expected:
+def _redirect_error(status, location_ok):
+    if status != 302:
+        return f"http_{status}" if status else "connection_or_timeout"
+    if not location_ok:
         return "wrong_location"
     return None
 
 
+def redirect_error(response, expected):
+    status = response.status_code
+    return _redirect_error(status, status == 302 and response.headers is not None
+                           and response.headers.get("Location") == expected)
+
+
 def verify_redirect(session, base_url, address, expected_target, timeout=5.0):
+    url = f"{base_url.rstrip('/')}/{address}"
+    # Importing Locust monkey-patches the caller. Only use it if already loaded.
+    fast = sys.modules.get("locust.contrib.fasthttp")
+    if fast and isinstance(session, fast.FastHttpSession):
+        from gevent import Timeout
+        # FastHttpSession sends unknown GET kwargs (including timeout) as query parameters.
+        with Timeout(timeout, False):
+            with session.get(url, allow_redirects=False, catch_response=True) as response:
+                return (response.request_meta["exception"] is None and
+                        redirect_error(response, expected_target) is None)
+        return False
     try:
-        response = session.get(f"{base_url.rstrip('/')}/{address}", allow_redirects=False,
-                               timeout=timeout)
+        response = session.get(url, allow_redirects=False, timeout=timeout)
         return redirect_error(response, expected_target) is None
     except requests.RequestException:
         return False
@@ -36,7 +52,8 @@ def now_ms():
 if "KV_LOCUST_PLAN" in os.environ:
     from gevent import sleep, spawn
     from gevent.lock import Semaphore
-    from locust import HttpUser, events, task
+    from locust import FastHttpUser, events, task
+    from locust.contrib.fasthttp import FastHttpSession
     from locust.exception import StopUser
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -48,7 +65,9 @@ if "KV_LOCUST_PLAN" in os.environ:
     start = int(os.environ["KV_FORMAL_START_MS"])
     end = int(os.environ["KV_FORMAL_END_MS"])
     warmup = start - plan["warmupSec"] * 1000
-    streams = [Workload(plan), Workload(plan)]
+    workers = int(os.getenv("KV_LOCUST_WORKERS", "1"))
+    worker_index = int(os.getenv("KV_LOCUST_WORKER_INDEX", "0"))
+    streams = [Workload(plan, stride=workers, offset=worker_index) for _ in range(2)]
     counters = [0, 0]
     prefix = plan.get("targetPrefix", PREFIX)
     common_host = plan.get("hostHeader") or urlsplit(plan["instances"][0]).hostname
@@ -64,7 +83,8 @@ if "KV_LOCUST_PLAN" in os.environ:
         return writer
 
     raw = make_csv(output, "startMs,instanceId,key,status,locationOk,elapsedMs,ok")
-    if plan.get("readPct", 100) < 100:
+    is_mixed = plan.get("readPct", 100) < 100
+    if is_mixed:
         mixed = make_csv(output.with_name("mixed.csv"), "startMs,instanceId,key,operation,ok")
 
     @events.test_start.add_listener
@@ -99,12 +119,25 @@ if "KV_LOCUST_PLAN" in os.environ:
             proc.check_returncode()
             versions[short], targets[short] = version, target
 
-    class ShortLinkUser(HttpUser):
+    class ShortLinkUser(FastHttpUser):
         host = plan["instances"][0]
+        default_headers = {"Host": common_host}
+        network_timeout = connection_timeout = 5.0
+        concurrency = 1
+        insecure = False
 
         def on_start(self):
-            self.client.trust_env = False
+            # Each user issues one request at a time. Keep one pool per origin.
+            self.sessions = (self.client, FastHttpSession(
+                base_url=plan["instances"][1], request_event=self.environment.events.request,
+                user=self, headers=self.default_headers, concurrency=self.concurrency,
+                connection_timeout=self.connection_timeout, network_timeout=self.network_timeout,
+                max_retries=self.max_retries, insecure=self.insecure))
             sleep(max(0, (warmup - now_ms()) / 1000))
+
+        def on_stop(self):
+            for session in self.sessions:
+                session.client.close()
 
         @task
         def request_link(self):
@@ -112,32 +145,37 @@ if "KV_LOCUST_PLAN" in os.environ:
             if stamp >= end:
                 raise StopUser()
             formal = stamp >= start
-            index = counters[formal] % 2
+            index = (counters[formal] + worker_index) % 2
             counters[formal] += 1
-            base, instance = plan["instances"][index], "AB"[index]
+            instance = "AB"[index]
             short, op = streams[formal].next((stamp - start) / 1000)
             if op == "write":
                 mutate(short, instance, stamp, formal)
                 return
-            version = versions.get(short)
-            writing = short in locks and locks[short].locked()
-            expected = targets.get(short, prefix + short)
+            expected = prefix + short
+            if is_mixed:
+                version = versions.get(short)
+                writing = short in locks and locks[short].locked()
+                expected = targets.get(short, expected)
             begin = time.perf_counter_ns()
-            with self.client.get(f"{base}/{short}", headers={"Host": common_host},
-                                 allow_redirects=False, catch_response=True, timeout=5.0,
-                                 name="/<shortlink>") as response:
+            with self.sessions[index].get("/" + short, allow_redirects=False, catch_response=True,
+                                          name="/<shortlink>") as response:
                 elapsed = (time.perf_counter_ns() - begin) / 1e6
-                if (writing or versions.get(short) != version or
-                        (short in locks and locks[short].locked())):
+                if is_mixed and (writing or versions.get(short) != version or
+                                 (short in locks and locks[short].locked())):
                     if formal:
                         mixed.writerow([stamp, instance, KEY + short, "uncertain", ""])
                     return
-                error = redirect_error(response, expected)
+                status = response.status_code or 0
+                if status == 302 and response.request_meta["exception"] is not None:
+                    # A body read can time out after the redirect headers arrived.
+                    status = 0
+                location_ok = response.headers is not None and response.headers.get("Location") == expected
+                error = _redirect_error(status, location_ok)
                 if error:
                     response.failure(error)
                 else:
                     response.success()
                 if formal:
-                    raw.writerow([stamp, instance, KEY + short, response.status_code or 0,
-                                  int(response.headers.get("Location") == expected),
+                    raw.writerow([stamp, instance, KEY + short, status, int(location_ok),
                                   f"{elapsed:.6f}", int(error is None)])

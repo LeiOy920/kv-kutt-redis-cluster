@@ -68,6 +68,23 @@ class PlotTests(unittest.TestCase):
             self.assertEqual({row["runId"] for row in csv.DictReader(csvfile)},
                              {e["runId"] for e in entries[:-1]})
 
+    def test_e1_only_allocates_panels_for_present_layers(self):
+        from unittest.mock import patch
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.figure import Figure
+        from .plot import draw
+
+        for layers in [("kv",), ("http",), ("http", "kv")]:
+            rows = [dict(runId=layer, layer=layer, label="B", mode="local",
+                         metrics=dict(samples=10, qps=10, p99Ms=1)) for layer in layers]
+            with self.subTest(layers=layers), patch.object(Figure, "savefig", autospec=True) as save:
+                draw(plt, self.batch, "E1", rows)
+                axes = save.call_args.args[0].axes
+                self.assertEqual(len(axes), 2 * len(layers))
+                self.assertTrue(all(ax.get_visible() for ax in axes))
+
     def test_footer_clears_two_line_ticks(self):
         from unittest.mock import patch
         import matplotlib

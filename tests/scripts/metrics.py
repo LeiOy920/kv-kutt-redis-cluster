@@ -49,6 +49,7 @@ def validate_special(plan, folder):
     name, columns = SPECIAL[plan["layer"]]
     count = 0
     sequence = hashlib.sha256()
+    next_seq, pending = 1, {}
     timings = []
     for row in rows(folder / name, columns):
         if "runId" in row and row["runId"] != plan["runId"]:
@@ -62,17 +63,22 @@ def validate_special(plan, folder):
                 raise ValueError("invalid read sample")
         else:
             elapsed = float(row["elapsedMs"])
-            if (int(row["seq"]) != count + 1 or int(row["ok"]) != 1 or row["error"] or
+            seq = int(row["seq"])
+            if (seq < next_seq or seq in pending or int(row["ok"]) != 1 or row["error"] or
                     not math.isfinite(elapsed) or elapsed < 0):
                 raise ValueError("invalid KV operation")
-            sequence.update((row["key"] + "\n").encode())
+            # Cluster workers finish out of order. bench.js hashes keys at dispatch.
+            pending[seq] = row["key"]
+            while next_seq in pending:
+                sequence.update((pending.pop(next_seq) + "\n").encode())
+                next_seq += 1
             timings.append(elapsed)
         count += 1
     metrics = report["metrics"]
     if "samples" in metrics and count != metrics["samples"]:
         raise ValueError("subprocess sample count mismatch")
     if plan["layer"] == "kv":
-        if (count != metrics["ops"] or not math.isclose(count / plan["durationSec"], metrics["qps"])
+        if (pending or count != metrics["ops"] or not math.isclose(count / plan["durationSec"], metrics["qps"])
                 or not math.isclose(percentile99(timings), metrics["p99Ms"], abs_tol=1e-6)
                 or sequence.hexdigest() != metrics.get("sequenceSha256", sequence.hexdigest())):
             raise ValueError("KV samples disagree with summary")

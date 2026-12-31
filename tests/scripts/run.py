@@ -18,7 +18,7 @@ if __package__ in (None, ""):
 
 from .metrics import IDENTITY, read_json
 from .plans import DEPENDENCIES, EXPERIMENTS, ROOT, expand, expected_seconds
-from .runtime import (COMPOSE, ClusterSession, ConfigError, run_online, special, write_json)
+from .runtime import (COMPOSE, ClusterSession, ConfigError, run_online, special, worker_users, write_json)
 from .workload import sequence_digest, swap_addresses
 
 
@@ -64,6 +64,10 @@ def metadata(plan, commit, resources):
         meta["sequence"] = dict(sequence_digest(plan, 10000), prefixCount=10000)
     else:
         meta["sequence"] = dict(seed=plan["seed"], generator=plan["layer"])
+    if plan["layer"] == "http":
+        meta["locustWorkers"] = len(worker_users(plan))
+        if meta["locustWorkers"] > 1:
+            meta["sequence"]["sharding"] = "stride"
     return meta
 
 

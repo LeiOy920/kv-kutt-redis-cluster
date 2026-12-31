@@ -4,6 +4,7 @@ if (!process.env.JWT_SECRET) {
   process.env.JWT_SECRET = "securekey";
 }
 
+const path = require("node:path");
 const env = require("./server/env");
 
 const isSQLite = env.DB_CLIENT === "sqlite3" || env.DB_CLIENT === "better-sqlite3";
@@ -22,7 +23,7 @@ module.exports = {
   useNullAsDefault: true,
   migrations: {
     tableName: "knex_migrations",
-    directory: "server/migrations",
+    directory: path.join(__dirname, "server", "migrations"),
     disableMigrationsListValidation: true,
   }
 };

@@ -29,6 +29,7 @@ const numeric = value => Number.isFinite(value) ? value : null;
 const numbers = (source, fields) => Object.fromEntries(fields.map(k => [k, numeric(source?.[k])]));
 const list = (items, pick) => Array.isArray(items) ? items.map(pick) : null;
 const readFields = ["original", "copy", "sql", "fallback"];
+const totalFields = [...readFields, "redisReads", "l1Hits", "l1Misses"];
 function identifier(value) {
   if (typeof value !== "string" || /[\s/]/.test(value)) throw createKvError("UNAVAILABLE", "Invalid ID");
   return value;
@@ -43,7 +44,7 @@ function publicSnapshot(data) {
     instanceId: data.instanceId,
     l1: numbers(data.l1, ["hits", "misses", "hitRate", "size"]),
     reads: numbers(data.reads, readFields),
-    totals: numbers(data.totals, ["since", ...readFields, "redisReads", "l1Hits", "l1Misses"]),
+    totals: numbers(data.totals, ["since", ...totalFields]),
     nodes: list(data.nodes, node => ({
       nodeId: identifier(node.nodeId), role: node.role === "master" ? "master" : "replica",
       masterId: node.masterId == null ? null : identifier(node.masterId),
@@ -91,8 +92,12 @@ function aggregateSnapshots(sampleA, sampleB, now = Date.now(), maxAgeMs = defau
   const nodeSource = live.find(s => s.nodes?.length) ?? live.find(s => s.nodes);
   // An empty leader route table is authoritative after a withdrawal.
   const routes = live.find(s => s.routes != null)?.routes ?? null;
+  // Each instance can reset independently. Only report a shared start if it exists.
+  const since = numeric(live[0]?.totals?.since);
+  const totals = Object.fromEntries(totalFields.map(k => [k, sum(s => s.totals?.[k])]));
+  totals.since = live.every(s => s.totals?.since === since) ? since : null;
   return {
-    at: now, instances, qps: sum(s => s.qps), requests, errors,
+    at: now, instances, totals, qps: sum(s => s.qps), requests, errors,
     errorRate: requests && errors != null ? errors / requests : null,
     l1: { hits, misses, hitRate: queries ? hits / queries : null },
     reads: Object.fromEntries(readFields.map(k => [k, sum(s => s.reads?.[k])])),

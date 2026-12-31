@@ -37,12 +37,17 @@ def swap_addresses(plan):
 
 
 class Workload:
-    def __init__(self, plan):
+    def __init__(self, plan, *, stride=1, offset=0):
+        if not (isinstance(stride, int) and isinstance(offset, int) and 0 <= offset < stride):
+            raise ValueError("expected integer stride >= 1 and 0 <= offset < stride")
         self.size = plan["datasetSize"]
         address(self.size)
         self.traffic = plan.get("traffic", "zipf")
         self.pct = plan.get("readPct", 100)
         self.rng = mulberry32(plan["seed"])
+        self.skips = range(stride - 1)
+        for _ in range(offset):
+            next(self.rng)
         self.choices = mulberry32(plan["seed"] ^ 0xBA5E)
         alpha = plan.get("alpha", 1.2)
         if (self.traffic not in ("zipf", "uniform", "hot-swap") or
@@ -62,6 +67,8 @@ class Workload:
 
     def next(self, elapsed_sec=0):
         u = next(self.rng)
+        for _ in self.skips:
+            next(self.rng)
         if self.traffic == "uniform":
             rank = 1 + int(u * self.size)
         else:

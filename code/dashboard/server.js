@@ -73,7 +73,7 @@ function createDashboardServer(env = process.env) {
     const mode = searchParams.get("mode") ?? env.KV_DASHBOARD_MODE ?? "real";
     if (!Object.hasOwn(clients, mode)) throw createKvError("INVALID", "Invalid mode");
     const [a, b] = clients[mode];
-    if (req.method === "GET" && pathname === "/dashboard/api/state") {
+    if (req.method === "GET" && (pathname === "/dashboard/api/state" || pathname === "/api/metrics")) {
       const [ma, mb, A, B, frame] = await Promise.all([
         a.metrics().catch(() => null), b.metrics().catch(() => null),
         readConfig(a).catch(() => null), readConfig(b).catch(() => null),
